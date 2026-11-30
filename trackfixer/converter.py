@@ -18,8 +18,12 @@ How the timestamps are made:
   as they allow.
 * Exact anchors (see phone_anchors.py: where a phone point with good accuracy shows the
   ride was at what second) get a vertex of their own on the route and keep their time to
-  the second. The speed limit above doesn't apply next to them: a ride that stood still
-  for a while really was fast before or after. Where they contradict a scheduled stop
+  the second. The speed limit above applies between them and a stop or endpoint too, so
+  that one moves inside its minute rather than leaving a second for the way (if the minute
+  doesn't allow that, the limit is raised as above). Between two exact anchors, both
+  times are known, however fast or slow that is, so the average speed for the limit leaves
+  those sections out (a ride that stood still for a while really was fast after it).
+  Where they contradict a scheduled stop
   time, the stop time is left out (see combine_anchors). Without exact anchors, a trip
   converts exactly as it did before they existed.
 * Between two anchors, time is spread over the route by distance.
@@ -189,16 +193,18 @@ def timed_route(row, warnings, exact_anchors=()):
     # An anchor is the time the train was at a route vertex.
     anchors = [start] + sorted(stops + exact, key=lambda anchor: anchor.index) + [end]
 
-    average_speed = distance_along_route[-1] / basis.moving_seconds
-    anchor_times = fit_anchor_times(anchors, distance_along_route, average_speed)
+    def fit(anchors):
+        return fit_anchor_times(anchors, distance_along_route, average_moving_speed(basis, anchors, distance_along_route))
+
+    anchor_times = fit(anchors)
     if anchor_times is None and exact:
         warnings.append("Inconsistent waypoint timing; using the phone's points and the trip endpoints only")
         anchors = [start] + exact + [end]
-        anchor_times = fit_anchor_times(anchors, distance_along_route, average_speed)
+        anchor_times = fit(anchors)
     if anchor_times is None:
         warnings.append("Inconsistent waypoint timing; using delay-adjusted trip endpoints only")
         anchors = [anchors[0], anchors[-1]]
-        anchor_times = fit_anchor_times(anchors, distance_along_route, average_speed)
+        anchor_times = fit(anchors)
     if anchor_times is None:
         raise ValueError("Cannot reconcile endpoint times")
 
@@ -399,6 +405,22 @@ def time_at_stop(stop, scheduled_start, scheduled_end, departure_delay, arrival_
     return None, None, False
 
 
+def average_moving_speed(basis, anchors, distance_along_route):
+    """The ride's average speed while moving, which the speed limit of fit_anchor_times is made from.
+
+    Between two exact anchors next to each other, the phone shows how fast the ride went, standing
+    still included: those sections are left out, like the waiting at stops. Otherwise a bus that stood
+    still in a traffic jam for five minutes would have a low average speed, and the end of the trip
+    would move far into its minute so as not to be faster than that after the jam."""
+    known_meters = known_seconds = 0.0
+    for before, after in zip(anchors, anchors[1:]):
+        if before.kind == after.kind == EXACT:
+            known_meters += distance_along_route[after.index] - distance_along_route[before.index]
+            known_seconds += after.time - before.time
+    seconds = max(basis.moving_seconds - known_seconds, (basis.end - basis.start - known_seconds) / 4)
+    return (distance_along_route[-1] - known_meters) / seconds
+
+
 def fit_anchor_times(anchors, distance_along_route, average_speed):
     """Whole-second anchor times that strictly increase, each within the forward-only
     minute window of its preferred time (exact anchors: at their time). None if that's impossible.
@@ -406,10 +428,15 @@ def fit_anchor_times(anchors, distance_along_route, average_speed):
     Two stops can share a minute (e.g. both "10:01"), so each section between two
     minute-precise anchors also gets a minimum duration: it may not be faster than
     MAX_SECTION_SPEED_FACTOR times the trip's average speed. If the minute windows don't
-    allow that, the fastest section is made as slow as the windows allow."""
+    allow that, the fastest section is made as slow as the windows allow.
+
+    That goes for a section between an exact anchor and a minute-precise one too: otherwise a stop
+    next to a phone point stays in the middle of its minute and leaves the ride a second to get
+    there (M27 on 2026-11-08: 430 m from Stromstr. to a phone point at Turmstr. in 1 second, when
+    Stromstr.'s minute allowed 29). Only between two exact anchors is the time what it is."""
     section_distances = [distance_along_route[end.index] - distance_along_route[start.index]
                          for start, end in zip(anchors, anchors[1:])]
-    is_capped = [EXACT not in (start.kind, end.kind) for start, end in zip(anchors, anchors[1:])]
+    is_capped = [not (start.kind == end.kind == EXACT) for start, end in zip(anchors, anchors[1:])]
 
     def minimum_durations(speed_limit):
         return [max(1, math.ceil(distance / speed_limit)) if capped else 1

@@ -141,6 +141,21 @@ class ConverterTest(unittest.TestCase):
         self.assertLess(time_at(route, "Bellevue"), utc("2026-11-12 09:02:00"))
         self.assertEqual([warning for warning in warnings if "phone" in warning or "Inconsistent" in warning], [])
 
+    def test_a_stop_next_to_a_phone_point_moves_inside_its_minute_for_a_plausible_speed(self):
+        # Like M27 on 2026-11-08: the phone was near the next stop half a minute into Bellevue's minute,
+        # and Bellevue stayed in the middle of it, leaving 1 second for about 1 km.
+        row = s_bahn_trip_row(tiergarten_time="2026-11-12 09:05:00")
+        near_tiergarten = utc("2026-11-12 09:01:30")
+        route, warnings = convert_trip(row, exact_anchors=[[near_tiergarten, meters_before("Tiergarten", row, 50)]])
+
+        bellevue = time_at(route, "Bellevue")
+        self.assertIn(near_tiergarten, [point["timestamp"] for point in route])
+        self.assertGreaterEqual(bellevue, utc("2026-11-12 09:01:00"))
+        meters_per_second = (meters_before("Tiergarten", row, 50) - meters_before("Bellevue", row)) / (
+            near_tiergarten - bellevue)
+        self.assertLess(meters_per_second * 3.6, 150)
+        self.assertEqual([warning for warning in warnings if "phone" in warning or "Inconsistent" in warning], [])
+
     def test_a_realtime_stop_time_wins_over_a_contradicting_phone_point(self):
         # The phone point has the train past Hauptbahnhof before trainlog's realtime time there.
         row = s_bahn_trip_row()
