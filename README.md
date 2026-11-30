@@ -200,3 +200,14 @@ The tuning settings in `.env.example` (distances, time buffers, limits) are read
 the top of the modules when they're imported. The other constants there describe how Dawarich and
 trainlog work and stay in code. After changing `converter.py`, increase
 `CONVERTER_VERSION` in `trip_sync.py` so all trips are converted and sent again.
+
+Before that, see what a timing change does to all your trips, not only the one it's for:
+
+```sh
+python3 scripts/compare_timing.py path/to/copy-of/trackfixer.sqlite [--baseline HEAD] [--show-trips]
+```
+
+It times every trip with the code at `--baseline` and with the working tree, and prints how many trips
+changed, by how much, and how many have a section faster than their type's top speed. It needs only
+Python and git, nothing to install. The output has no places, times or names, so it can be shared;
+`--show-trips` adds the uids of the trips that changed most, which can be looked up on trainlog.
