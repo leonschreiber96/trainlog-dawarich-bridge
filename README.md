@@ -217,4 +217,4 @@ python3 scripts/compare_timing.py path/to/copy-of/trackfixer.sqlite [--baseline 
 It times every trip with the code at `--baseline` and with the working tree, and prints how many trips
 changed, by how much, and how many have a section faster than their type's top speed. It needs only
 Python and git, nothing to install. The output has no places, times or names, so it can be shared;
-`--show-trips` adds the uids of the trips that changed most, which can be looked up on trainlog.
+`--show-trips` adds which trips changed most or are still too fast (uid, date, from and to), for your eyes.

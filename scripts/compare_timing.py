@@ -7,9 +7,9 @@ HEAD) and as it is in the working tree, each with the trip's phone points, and p
 Run it from a copy of the database: it only reads it.
 
 The output has no places, times or names: only counts, seconds and speeds. So it can be shared to
-discuss a change without sharing where you've been. --show-trips adds the trainlog uid of the trips
-that changed most, to look at them on their trip pages: a uid can be looked up on trainlog if the
-trip is public, so that part is for your eyes.
+discuss a change without sharing where you've been. --show-trips adds which trips changed most or
+are still too fast (uid, date, from and to), to look at them on their trip pages: that part is for
+your eyes.
 
 Tuning numbers (PHONE_ANCHOR_... and others) are read from the environment, as by the app: export the
 ones you changed in your .env, or both versions are compared with the defaults.
@@ -17,6 +17,7 @@ ones you changed in your .env, or both versions are compared with the defaults.
 
 import argparse
 import json
+import math
 import os
 import sqlite3
 import subprocess
@@ -44,12 +45,19 @@ def measure(database_file):
     trips = connection.execute(
         f"SELECT uid, csv_row FROM trips WHERE status IN ({', '.join('?' * len(STATUSES_COMPARED))})",
         STATUSES_COMPARED).fetchall()
+    can_be_ignored = "ignored" in {column["name"] for column in connection.execute("PRAGMA table_info(phone_fixes)")}
     for trip in trips:
         row = dict(json.loads(trip["csv_row"]), uid=trip["uid"])
         fixes = [dict(fix) for fix in connection.execute(
             "SELECT timestamp, latitude, longitude, accuracy FROM phone_fixes WHERE trip_uid = ? ORDER BY timestamp",
             (trip["uid"],))]
-        result = {"uid": trip["uid"], "type": row.get("type") or ""}
+        if can_be_ignored and not trip["uid"].startswith("drawn-"):  # ignored on a trainlog trip's page
+            row.pop("ignored_phone_fixes", None)
+            ignored = [fix["timestamp"] for fix in connection.execute(
+                "SELECT timestamp FROM phone_fixes WHERE trip_uid = ? AND ignored", (trip["uid"],))]
+            if ignored:
+                row["ignored_phone_fixes"] = ignored
+        result = {"uid": trip["uid"], "type": row.get("type") or "", "trip": describe(row)}
         try:
             exact_anchors = phone_anchors.choose_exact_anchors(row, fixes) if fixes else []
             route, times, anchor_indices = converter.timed_route(row, [], exact_anchors)
@@ -63,6 +71,12 @@ def measure(database_file):
         except Exception as error:  # noqa: BLE001 (a trip that can't be converted is a result too)
             result["error"] = type(error).__name__
         print(json.dumps(result))
+
+
+def describe(row):
+    """When and from where to where, as trainlog has it (only printed with --show-trips)."""
+    start = str(row.get("start_datetime") or "")[:16]
+    return f"{start}  {row.get('origin_station') or '?'} → {row.get('destination_station') or '?'}"
 
 
 def time_at(distances, times, meters):
@@ -107,8 +121,10 @@ def extract_baseline(revision, directory):
 
 
 def top_speed_kmh(trip_type):
-    from trackfixer.phone_anchors import DEFAULT_MAX_SPEED_KMH, MAX_SPEED_KMH_BY_TRIP_TYPE
-    return MAX_SPEED_KMH_BY_TRIP_TYPE.get(trip_type, DEFAULT_MAX_SPEED_KMH)
+    """As in the working tree's phone_anchors.py; infinite for flights, which have none."""
+    from trackfixer import phone_anchors
+    top = phone_anchors.top_speed_kmh(trip_type)
+    return math.inf if top is None else top
 
 
 def report(old, new, baseline, show_trips):
@@ -141,20 +157,24 @@ def report(old, new, baseline, show_trips):
 
     if show_trips:
         print()
-        print("Trips that changed most (for your eyes: uids can be looked up on trainlog):")
-        print(f"  {'uid':>12}  {'type':8} {'phone pts':>9} {'changed by':>10}  fastest section old -> new")
+        print("For your eyes only from here: which trips these are. Open one at /trips/<uid> in the web UI.")
+        print()
+        print("Trips that changed most:")
+        print(f"  {'uid':>12}  {'type':8} {'phone pts':>9} {'changed by':>10}  {'fastest old -> new':>20}  trip")
         for uid in sorted(changed, key=lambda uid: -shifts[uid])[:30]:
+            speeds = f"{old[uid]['fastest_kmh']:.0f} -> {new[uid]['fastest_kmh']:.0f} km/h"
             print(f"  {uid:>12}  {new[uid]['type'][:8]:8} {new[uid]['phone_anchors']:>9} {shifts[uid]:>8.0f} s"
-                  f"  {old[uid]['fastest_kmh']:.0f} -> {new[uid]['fastest_kmh']:.0f} km/h")
+                  f"  {speeds:>20}  {new[uid]['trip']}")
         still_too_fast = [uid for uid in converted if new[uid]["fastest_kmh"] > top_speed_kmh(new[uid]["type"])]
         if still_too_fast:
             print()
             print("Trips still faster than their type's top speed somewhere (new):")
-            print(f"  {'uid':>12}  {'type':8} {'phone pts':>9}  fastest section old -> new (top speed)")
+            print(f"  {'uid':>12}  {'type':8} {'phone pts':>9}  {'fastest old -> new':>20} {'(top)':>9}  trip")
             for uid in sorted(still_too_fast, key=lambda uid: -new[uid]["fastest_kmh"]):
-                print(f"  {uid:>12}  {new[uid]['type'][:8]:8} {new[uid]['phone_anchors']:>9}"
-                      f"  {old[uid]['fastest_kmh']:.0f} -> {new[uid]['fastest_kmh']:.0f} km/h"
-                      f" ({top_speed_kmh(new[uid]['type'])} km/h)")
+                speeds = f"{old[uid]['fastest_kmh']:.0f} -> {new[uid]['fastest_kmh']:.0f} km/h"
+                top = f"({top_speed_kmh(new[uid]['type'])} km/h)"
+                print(f"  {uid:>12}  {new[uid]['type'][:8]:8} {new[uid]['phone_anchors']:>9}  {speeds:>20} {top:>9}"
+                      f"  {new[uid]['trip']}")
 
 
 def has_trips_table(database_file):
