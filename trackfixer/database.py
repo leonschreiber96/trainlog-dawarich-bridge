@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS phone_fixes (
     latitude REAL NOT NULL,
     longitude REAL NOT NULL,
     accuracy REAL NOT NULL,
+    ignored INTEGER NOT NULL DEFAULT 0,  -- not to be used, chosen on a trainlog trip's page
+                                         -- (drawn trips keep theirs in their row, see drawn_trips.py)
     PRIMARY KEY (trip_uid, timestamp)
 );
 
@@ -104,6 +106,9 @@ def add_columns_added_later(connection):
         connection.execute("ALTER TABLE trips ADD COLUMN resent_for_track_at TEXT")
     if "sent_anchors" not in trip_columns:
         connection.execute("ALTER TABLE trips ADD COLUMN sent_anchors TEXT")
+    phone_fix_columns = {column["name"] for column in connection.execute("PRAGMA table_info(phone_fixes)")}
+    if "ignored" not in phone_fix_columns:
+        connection.execute("ALTER TABLE phone_fixes ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
 
 
 @contextmanager
@@ -280,6 +285,23 @@ def phone_fixes(trip_uid):
             (trip_uid,),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def ignored_phone_fixes(trip_uid):
+    """Timestamps of the trip's phone fixes ignored on its trip page."""
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT timestamp FROM phone_fixes WHERE trip_uid = ? AND ignored ORDER BY timestamp", (trip_uid,)
+        ).fetchall()
+    return [row["timestamp"] for row in rows]
+
+
+def set_phone_fix_ignored(trip_uid, timestamp, ignored):
+    """Returns False if the trip has no phone fix at that time."""
+    with connect() as connection:
+        changed = connection.execute("UPDATE phone_fixes SET ignored = ? WHERE trip_uid = ? AND timestamp = ?",
+                                     (1 if ignored else 0, trip_uid, timestamp)).rowcount
+    return changed > 0
 
 
 # --- Drawn trips ------------------------------------------------------------------

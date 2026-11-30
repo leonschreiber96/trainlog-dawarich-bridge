@@ -12,7 +12,7 @@ import time
 
 from . import database, phone_anchors
 from .config import tuning_number
-from .converter import (CHECKPOINT_INTERVAL_SECONDS, SIMPLIFY_TOLERANCE_METERS, convert_trip,
+from .converter import (CHECKPOINT_INTERVAL_SECONDS, SIMPLIFY_TOLERANCE_METERS, convert_trip, fastest_section_kmh,
                         parse_utc_timestamp, trip_time_range)
 from .phone_points import (TIME_BUFFER_SECONDS, is_drawn_trip, phone_points_during_trip, tracker_id_for_trip,
                            trip_time_looks_wrong)
@@ -84,6 +84,7 @@ def sync_trips(rows, is_complete_export, dawarich, log):
 def sync_trip(row, dawarich, log, because=None):
     """Send a trip if it's new or changed. `because`: why it changed, if not in trainlog or the app."""
     uid = row["uid"]
+    row = with_ignored_phone_fixes(row)
     fingerprint = trip_fingerprint(row)
     stored_trip = database.get_trip(uid)
     if is_up_to_date(stored_trip, fingerprint):
@@ -93,7 +94,10 @@ def sync_trip(row, dawarich, log, because=None):
         remove_trip_points(stored_trip, dawarich)
         changed_columns = [column for column in FINGERPRINT_COLUMNS + ("ignored_phone_fixes",)
                            if json.loads(stored_trip["csv_row"]).get(column, "") != row.get(column, "")]
-        if changed_columns:
+        if changed_columns == ["ignored_phone_fixes"] and not is_drawn_trip(uid):
+            log.info(f"Phone points to ignore were chosen on the trip page of {describe_csv_row(row)}; "
+                     "its points are replaced.", uid)
+        elif changed_columns:
             log.info(f"{describe_csv_row(row)} changed {where_trip_is_kept(uid)} ({', '.join(changed_columns)}); "
                      "its points are replaced.", uid)
         elif because:
@@ -110,6 +114,7 @@ def sync_trip(row, dawarich, log, because=None):
         collect_phone_fixes(row, dawarich)
         exact_anchors, anchor_notes = exact_anchors_for(row)
         route, converter_warnings = route_of_trip(row, exact_anchors)
+        fastest_kmh = fastest_section_kmh(row, exact_anchors)
     except ValueError as error:
         database.save_trip(row, fingerprint, database.FAILED, str(error))
         log.warning(f"Couldn't convert {describe_csv_row(row)}: {error}", uid)
@@ -121,6 +126,42 @@ def sync_trip(row, dawarich, log, because=None):
     database.record_trip_sent(uid, fingerprint, route[0]["timestamp"], route[-1]["timestamp"], len(route),
                               exact_anchors)
     log.trips_sent += 1
+    warn_if_too_fast(row, fastest_kmh, len(exact_anchors), log)
+
+
+def warn_if_too_fast(row, fastest_kmh, phone_point_count, log):
+    """A trip that's faster somewhere than its type can go has a wrong time: usually a phone point
+    (one guessed from cell towers, e.g. underground), sometimes a time in trainlog."""
+    top_kmh = phone_anchors.top_speed_kmh(row.get("type"))
+    if top_kmh is None or fastest_kmh <= top_kmh:
+        return
+    if phone_point_count:
+        hint = (f"It's timed with {phone_point_count} phone point(s): if one of them is wrong, ignore it on the "
+                "trip's page.")
+    else:
+        hint = f"It's not timed with phone points, so a time {where_trip_is_kept(row['uid'])} is probably wrong."
+    log.warning(f"{describe_csv_row(row)} goes {fastest_kmh:.0f} km/h somewhere, faster than a {row.get('type')} "
+                f"can ({top_kmh} km/h). {hint}", row["uid"])
+
+
+def with_ignored_phone_fixes(row):
+    """A trainlog trip's row with the phone fixes ignored on its trip page as "ignored_phone_fixes",
+    as a drawn trip has them (only if there are some, so other trips keep their fingerprint)."""
+    if is_drawn_trip(row["uid"]):
+        return row
+    row = {column: value for column, value in row.items() if column != "ignored_phone_fixes"}
+    ignored = database.ignored_phone_fixes(row["uid"])
+    if ignored:
+        row["ignored_phone_fixes"] = ignored
+    return row
+
+
+def sync_stored_trip(uid, dawarich, log):
+    """Send a trainlog trip again as it was in the last export, e.g. after phone points were ignored on its page."""
+    trip = database.get_trip(uid)
+    if trip is None or trip["status"] in (database.REMOVED, database.SKIPPED, database.PLANNED):
+        return
+    sync_trip(json.loads(trip["csv_row"]), dawarich, log)
 
 
 def collect_phone_fixes(row, dawarich):

@@ -88,6 +88,13 @@ Dawarich later (the phone was offline) are added by the next runs, for 48 hours 
 change the anchors, the trip is sent again, which loses a transport mode corrected in Dawarich
 meanwhile; so not later than that. A trip's notes say how many points time it. Planes get no anchors.
 
+Each trip's page (Trips → a trip) shows its phone points on a map, what became of each, and how far
+it is from trainlog's times. A phone point can still be wrong, e.g. underground, where the phone guesses
+its place from cell towers and Wi-Fi: "Ignore" leaves it out and sends the trip to Dawarich again right
+away, "Use again" undoes that. When a trip is sent and goes faster somewhere than its kind of trip can
+(the same top speeds as above), the run warns about it, so the problem email says which trip to look at,
+with a link to its page if `APP_URL` is set.
+
 ## What a run does
 
 Every night (and on "Run now", a CSV upload, or saving a drawn trip):

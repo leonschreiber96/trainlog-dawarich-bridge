@@ -13,7 +13,7 @@ from .notifications import send_problem_email
 from .phone_point_cleanup import remove_phone_points_during_trips
 from .run_log import RunLog
 from .trainlog import TrainlogError, download_trips_csv, parse_trips_csv
-from .trip_sync import sync_trips
+from .trip_sync import sync_stored_trip, sync_trips
 
 logger = logging.getLogger("trackfixer")
 
@@ -22,6 +22,7 @@ NIGHTLY = "nightly"
 MANUAL = "manual"
 UPLOAD = "upload"
 DRAWN_TRIP = "drawn trip"  # a drawn trip was saved or deleted: no trainlog download, no health checks
+TRIP_PAGE = "trip page"  # phone points were ignored on a trainlog trip's page: that trip is sent again
 
 _one_run_at_a_time = threading.Lock()
 
@@ -30,17 +31,18 @@ def is_running():
     return _one_run_at_a_time.locked()
 
 
-def start_run_in_background(settings, trigger, uploaded_csv=None, upload_is_complete_export=False):
+def start_run_in_background(settings, trigger, uploaded_csv=None, upload_is_complete_export=False, trip_uid=None):
     """Returns False if another run is still going."""
     if is_running():
         return False
     threading.Thread(
-        target=run, args=(settings, trigger, uploaded_csv, upload_is_complete_export), daemon=True
+        target=run, args=(settings, trigger, uploaded_csv, upload_is_complete_export, trip_uid), daemon=True
     ).start()
     return True
 
 
-def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False):
+def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False, trip_uid=None):
+    """trip_uid: for TRIP_PAGE, the trainlog trip to send again."""
     if not _one_run_at_a_time.acquire(blocking=False):
         logger.info("Skipping the %s run: another run is still going", trigger)
         return None
@@ -49,7 +51,9 @@ def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False):
         log = RunLog(run_id)
         dawarich = DawarichClient(settings.dawarich_url, settings.dawarich_api_key)
         try:
-            if trigger != DRAWN_TRIP:
+            if trigger == TRIP_PAGE:
+                sync_stored_trip(trip_uid, dawarich, log)
+            elif trigger != DRAWN_TRIP:
                 csv_text, is_complete_export = get_trainlog_csv(settings, uploaded_csv, upload_is_complete_export, log)
                 if csv_text is not None:
                     sync_trips_from_csv(csv_text, is_complete_export, dawarich, log)

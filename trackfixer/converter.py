@@ -218,6 +218,19 @@ def timed_route(row, warnings, exact_anchors=()):
     return route, interpolate_times(route, distance_along_route, anchor_indices, anchor_times), anchor_indices
 
 
+def fastest_section_kmh(row, exact_anchors=()):
+    """How fast the trip's times have the ride go between the two anchors (start, end, stops, phone
+    points) where it goes fastest, in km/h. Raises ValueError if the trip can't be converted."""
+    route, times, anchor_indices = timed_route(row, [], exact_anchors)
+    distance_along_route = distances_along(route)
+    fastest = 0.0
+    for before, after in zip(anchor_indices, anchor_indices[1:]):
+        meters = distance_along_route[after] - distance_along_route[before]
+        if meters > 0:
+            fastest = max(fastest, meters / max(times[after] - times[before], 1) * 3.6)
+    return fastest
+
+
 # --- Reading the CSV fields ---------------------------------------------------------
 
 

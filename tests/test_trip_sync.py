@@ -7,7 +7,8 @@ from trackfixer import database
 from trackfixer.converter import convert_trip, distance_meters
 from trackfixer.phone_point_cleanup import remove_phone_points_during_trips
 from trackfixer.run_log import RunLog
-from trackfixer.trip_sync import CONVERTER_VERSION, sync_trips, trip_fingerprint
+from trackfixer.notifications import send_problem_email
+from trackfixer.trip_sync import CONVERTER_VERSION, sync_stored_trip, sync_trips, trip_fingerprint
 
 from .helpers import (APP_TRACKER_ID, BERLIN, FakeDawarich, example_bus_trip_row, example_day_points,
                       meters_to_latitude_longitude, position_along_bus_route, temporary_settings)
@@ -171,7 +172,7 @@ class PhonePointCleanupTest(unittest.TestCase):
             return [point["id"] for point in points_of_tracker(dawarich, "trainlog-1234")]
 
         def track_warnings(log):
-            return [message for _, message in log.problems if "no track" in message]
+            return [message for _, message, _ in log.problems if "no track" in message]
 
         def an_hour_passes():
             with database.connect() as connection:
@@ -336,6 +337,55 @@ class PhoneAnchorSyncTest(unittest.TestCase):
 
         self.assertEqual([point["id"] for point in self.trip_points(dawarich)], point_ids)
         self.assertEqual(database.phone_fixes("1234"), [])
+
+    def test_a_phone_point_ignored_on_the_trip_page_no_longer_times_the_trip(self):
+        # Like the U9 on 2026-11-17: underground, the phone had the train still near the start.
+        wrong_point = app_points_on_the_bus([("12:22:00", 0.05)])
+        dawarich = FakeDawarich(wrong_point)
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+        self.assertIsNotNone(database.get_trip("1234")["sent_anchors"])
+
+        database.set_phone_fix_ignored("1234", wrong_point[0]["timestamp"], True)
+        log = new_run_log()
+        sync_stored_trip("1234", dawarich, log)
+
+        expected_route, _ = convert_trip(example_bus_trip_row())
+        self.assertEqual([point["timestamp"] for point in self.trip_points(dawarich)],
+                         [point["timestamp"] for point in expected_route])
+        self.assertIsNone(database.get_trip("1234")["sent_anchors"])
+        self.assertTrue(any("chosen on the trip page" in event["message"]
+                            for event in database.run_events(log.run_id)))
+
+        # The next export doesn't change it back.
+        later_log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, dawarich, later_log)
+        self.assertEqual(later_log.trips_sent, 0)
+
+    def test_a_trip_faster_than_its_type_can_go_is_reported(self):
+        # 1.8 km on foot in 4 minutes: trainlog's time must be wrong.
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(type="walk", utc_end_datetime="2026-11-10 11:20:00")], True,
+                   FakeDawarich(), log)
+
+        self.assertEqual(len(log.problems), 1)
+        level, message, trip_uid = log.problems[0]
+        self.assertEqual((level, trip_uid), ("warning", "1234"))
+        self.assertIn("faster than a walk can (15 km/h)", message)
+        self.assertIn("a time in trainlog is probably wrong", message)
+
+    def test_a_trip_at_plausible_speeds_is_not_reported(self):
+        log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, FakeDawarich(app_points_on_the_bus(BUS_STOOD_STILL)), log)
+        self.assertEqual(log.problems, [])
+
+    def test_the_problem_email_links_the_trip_page(self):
+        settings = temporary_settings(app_url="http://homelab:8000")
+        with unittest.mock.patch("trackfixer.notifications.send_email") as send_email:
+            send_problem_email(settings, 7, [("warning", "Something about a trip", "1234"),
+                                             ("warning", "Something else", None)])
+        text = send_email.call_args[0][2]
+        self.assertIn("- WARNING: Something about a trip\n  http://homelab:8000/trips/1234\n", text)
+        self.assertIn("- WARNING: Something else\n\nDetails: http://homelab:8000/runs/7", text)
 
 
 if __name__ == "__main__":

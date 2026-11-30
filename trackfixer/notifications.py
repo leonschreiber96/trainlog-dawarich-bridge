@@ -6,7 +6,10 @@ from email.message import EmailMessage
 
 def send_problem_email(settings, run_id, problems):
     lines = [f"Run #{run_id} of the Dawarich track fixer reported {len(problems)} problem(s):", ""]
-    lines += [f"- {level.upper()}: {message}" for level, message in problems]
+    for level, message, trip_uid in problems:
+        lines.append(f"- {level.upper()}: {message}")
+        if trip_uid and settings.app_url:
+            lines.append(f"  {settings.app_url}/trips/{trip_uid}")
     if settings.app_url:
         lines += ["", f"Details: {settings.app_url}/runs/{run_id}"]
     send_email(settings, f"Dawarich track fixer: {len(problems)} problem(s) in run #{run_id}", "\n".join(lines))

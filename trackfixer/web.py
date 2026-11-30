@@ -17,6 +17,7 @@ from .drawn_trips import (DRAWN_TRIP_TYPES, drawn_trips_for_list, form_values_fo
 from .phone_anchors import assess_phone_fixes, explain_phone_fixes, fixes_from_points
 from .phone_points import DRAWN_TRIP_UID_PREFIX, is_drawn_trip, is_trip_point, tracker_id_for_trip
 from .scheduler import next_nightly_run
+from .trip_sync import with_ignored_phone_fixes
 
 TRIP_STATUS_LABELS = {
     database.IN_DAWARICH: "in Dawarich",
@@ -138,11 +139,28 @@ def create_app(settings):
         if is_drawn_trip(uid):
             return redirect(url_for("edit_drawn_trip", drawn_trip_id=drawn_trip_id_of(uid)))
         try:
-            timing = explain_phone_fixes(json.loads(trip["csv_row"]), database.phone_fixes(uid))
+            row = with_ignored_phone_fixes(json.loads(trip["csv_row"]))
+            timing = explain_phone_fixes(row, database.phone_fixes(uid))
             error = None
         except ValueError as problem:
             timing, error = None, str(problem)
         return render_template("trip.html", trip=trip, timing=timing, error=error)
+
+    @app.post("/trips/<uid>/phone-points/<int:timestamp>")
+    def ignore_phone_point(uid, timestamp):
+        """Ignore a phone point of a trainlog trip (or use it again), and send the trip again."""
+        if database.get_trip(uid) is None or is_drawn_trip(uid):
+            abort(404)
+        ignored = request.form.get("ignored") == "yes"
+        if not database.set_phone_fix_ignored(uid, timestamp, ignored):
+            abort(404)
+        what = "Phone point ignored" if ignored else "Phone point used again"
+        if runner.start_run_in_background(settings, runner.TRIP_PAGE, trip_uid=uid):
+            flash(f"{what}. The trip is being sent to Dawarich again; see the run on the Overview page.")
+        else:
+            flash(f"{what}. A run is still going, so Dawarich gets the trip's new times in the next run "
+                  "(Run now when this one is done, or tonight).")
+        return redirect(url_for("trip_details", uid=uid))
 
     @app.get("/drawn-trips")
     def drawn_trips():

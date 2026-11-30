@@ -15,6 +15,8 @@
   tr.fix:hover td { background: var(--background); }
   tr.fix.contradicts td:first-child { box-shadow: inset 3px 0 0 #e03131; }
   tr.fix.used td:first-child { box-shadow: inset 3px 0 0 #2b8a3e; }
+  tr.fix.ignored td { color: var(--muted); }
+  tr.fix form { margin: 0; }
   .filters label { display: flex; gap: 6px; align-items: center; }
 </style>
 {% endblock %}
@@ -43,7 +45,7 @@
   <span style="--dot: #2b8a3e">phone points that time the trip</span>
   <span style="--dot: #e03131">phone points contradicting a realtime stop time</span>
   <span style="--dot: #2f6fdb">phone points not needed (trainlog's times were close enough)</span>
-  <span style="--dot: #9a9a94">phone points not used (at a stop, or unusable)</span>
+  <span style="--dot: #9a9a94">phone points not used (ignored, at a stop, or unusable)</span>
   <span class="line" style="--dot: #e03131">from a phone point to where trainlog's times have the ride at that moment</span>
 </div>
 
@@ -55,19 +57,24 @@
   A stop's minute counts as its middle (:30). "phone +1:05" means the phone was there 1 minute 5 seconds later.
   Click a row to show the point on the map.
 </p>
+<p class="muted">
+  A phone point can be wrong, e.g. underground, where the phone guesses its place from cell towers. "Ignore"
+  leaves it out and sends the trip to Dawarich again; "Use again" undoes that.
+</p>
 <div class="filters">
-  <label><input type="checkbox" id="only-relevant" checked> Only points that time the trip or contradict a stop</label>
+  <label><input type="checkbox" id="only-relevant" checked> Only points that time the trip, contradict a stop, or are ignored</label>
 </div>
 <div class="table-wrapper">
 <table>
   <tr>
     <th>Phone time</th><th>What became of it</th><th class="number">Accuracy</th><th class="number">Along the route</th>
     <th>trainlog's times have the ride there at</th><th>The trip's times (as timed with phone points)</th><th>Why</th>
+    <th></th>
   </tr>
   {% for fix in timing.fixes %}
   <tr class="fix {{ 'contradicts' if fix.status.startswith('contradicts') else fix.status | replace(' ', '-') }}"
       data-index="{{ loop.index0 }}"
-      data-relevant="{{ 'yes' if fix.status == 'used' or fix.status.startswith('contradicts') or fix.contradicted_stops else 'no' }}">
+      data-relevant="{{ 'yes' if fix.status in ('used', 'ignored') or fix.status.startswith('contradicts') or fix.contradicted_stops else 'no' }}">
     <td class="nowrap">{{ fix.timestamp | clock_time }}</td>
     <td>{{ fix.status }}</td>
     <td class="number">{{ fix.accuracy | distance if fix.accuracy is not none else "" }}</td>
@@ -86,11 +93,18 @@
       {% endfor %}
       <span class="muted">{{ fix.why }}</span>
     </td>
+    <td>
+      <form method="post" action="{{ url_for('ignore_phone_point', uid=trip.uid, timestamp=fix.timestamp) }}"
+            onclick="event.stopPropagation()">
+        <input type="hidden" name="ignored" value="{{ 'no' if fix.status == 'ignored' else 'yes' }}">
+        <button type="submit" class="nowrap">{{ "Use again" if fix.status == "ignored" else "Ignore" }}</button>
+      </form>
+    </td>
   </tr>
   {% endfor %}
 </table>
 </div>
-<p id="nothing-relevant" class="muted" hidden>No phone point times the trip or contradicts a stop. Untick the box to see all.</p>
+<p id="nothing-relevant" class="muted" hidden>No phone point times the trip, contradicts a stop, or is ignored. Untick the box to see all.</p>
 {% else %}
 <p class="muted">No phone points were kept for this trip.</p>
 {% endif %}

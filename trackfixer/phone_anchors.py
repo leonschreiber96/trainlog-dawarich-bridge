@@ -55,6 +55,13 @@ DEFAULT_MAX_SPEED_KMH = 350  # trains
 # Phones on planes are mostly in flight mode, and their points far from the route anyway.
 TRIP_TYPES_WITHOUT_PHONE_ANCHORS = {"air", "helicopter"}
 
+
+def top_speed_kmh(trip_type):
+    """The fastest a trip of this type plausibly goes, or None for flights (not timed with phone points)."""
+    if trip_type in TRIP_TYPES_WITHOUT_PHONE_ANCHORS:
+        return None
+    return MAX_SPEED_KMH_BY_TRIP_TYPE.get(trip_type, DEFAULT_MAX_SPEED_KMH)
+
 # Two fixes may go this far back along the route (GPS noise while standing still), plus twice their accuracy.
 BACKTRACK_TOLERANCE_METERS = 5
 # Fixes at the same place (standing still) are spread this far apart along the route,
@@ -137,8 +144,7 @@ def assess_phone_fixes(row, fixes):
         step = math.ceil(len(candidates) / MAX_FIXES_PER_TRIP)
         candidates = candidates[::step]
 
-    max_speed_kmh = MAX_SPEED_KMH_BY_TRIP_TYPE.get(row.get("type"), DEFAULT_MAX_SPEED_KMH)
-    max_speed = max(max_speed_kmh / 3.6, 1.5 * total_meters / (basis.end - basis.start))
+    max_speed = max(top_speed_kmh(row.get("type")) / 3.6, 1.5 * total_meters / (basis.end - basis.start))
     chain = spread_out(plausible_chain(candidates, basis.start, basis.end, total_meters, max_speed), total_meters)
 
     def times_with(selected):
