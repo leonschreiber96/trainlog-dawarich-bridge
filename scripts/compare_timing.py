@@ -146,6 +146,25 @@ def report(old, new, baseline, show_trips):
         for uid in sorted(changed, key=lambda uid: -shifts[uid])[:30]:
             print(f"  {uid:>12}  {new[uid]['type'][:8]:8} {new[uid]['phone_anchors']:>9} {shifts[uid]:>8.0f} s"
                   f"  {old[uid]['fastest_kmh']:.0f} -> {new[uid]['fastest_kmh']:.0f} km/h")
+        still_too_fast = [uid for uid in converted if new[uid]["fastest_kmh"] > top_speed_kmh(new[uid]["type"])]
+        if still_too_fast:
+            print()
+            print("Trips still faster than their type's top speed somewhere (new):")
+            print(f"  {'uid':>12}  {'type':8} {'phone pts':>9}  fastest section old -> new (top speed)")
+            for uid in sorted(still_too_fast, key=lambda uid: -new[uid]["fastest_kmh"]):
+                print(f"  {uid:>12}  {new[uid]['type'][:8]:8} {new[uid]['phone_anchors']:>9}"
+                      f"  {old[uid]['fastest_kmh']:.0f} -> {new[uid]['fastest_kmh']:.0f} km/h"
+                      f" ({top_speed_kmh(new[uid]['type'])} km/h)")
+
+
+def has_trips_table(database_file):
+    connection = sqlite3.connect(f"file:{database_file}?mode=ro", uri=True)
+    try:
+        return connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trips'").fetchone()
+    except sqlite3.DatabaseError:  # not an SQLite file at all
+        return False
+    finally:
+        connection.close()
 
 
 def main():
@@ -162,6 +181,9 @@ def main():
     database_file = arguments.database.resolve()
     if not database_file.is_file():
         sys.exit(f"No database at {database_file}")
+    if not has_trips_table(database_file):
+        sys.exit(f"{database_file} isn't a trackfixer database (no trips table). "
+                 "An empty file left from a copy that failed?")
     sys.path.insert(0, str(REPOSITORY))
     with tempfile.TemporaryDirectory() as baseline_root:
         extract_baseline(arguments.baseline, baseline_root)
