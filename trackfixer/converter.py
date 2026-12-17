@@ -10,6 +10,8 @@ How the timestamps are made:
   delay, interpolated between the departure and arrival delay. Where a stop's departure
   is in a later minute than its arrival, the ride waits there: the stop's vertex is
   doubled, with the arrival time on the first and the departure time on the second.
+  Trains stop for seconds rather than minutes, so such a stop prefers the end of its
+  arrival minute and the start of its departure minute (see WAIT_SHORTENED_SECONDS).
 * trainlog times are only minute-precise, so an anchor may move forward by up to
   59 seconds to keep all anchor times strictly increasing.
 * Two stops can even share a minute. So a section between two anchors may not be
@@ -52,6 +54,12 @@ EARTH_RADIUS_METERS = 6_371_000
 # A scheduled stop time is left out if exact anchors next to it put the ride there more than this
 # much before or after its minute (the delay wasn't entered in trainlog, or was wrong).
 SCHEDULED_STOP_MAX_DEVIATION_SECONDS = tuning_number("PHONE_ANCHOR_MIN_DEVIATION_SECONDS", 60)
+# Where a stop's arrival and departure are in different minutes, the ride most likely waited this much
+# less than the minutes say: it arrived late in its arrival minute and left early in its departure minute.
+# In the middle of both, a U-Bahn arriving 15:11 and leaving 15:12 stood still for a whole minute and
+# then had to rush to the next stop (U6 Nauener Platz to Osloer Straße: 700 m in 31 seconds).
+WAIT_SHORTENED_SECONDS = 30
+
 # An exact anchor this close to a route vertex uses that vertex instead of getting its own.
 EXACT_ANCHOR_SNAP_METERS = 0.05
 
@@ -60,6 +68,10 @@ ENDPOINT = "endpoint"  # where the trip starts or ends: minute-precise
 STOP = "stop"  # a stop with a time in trainlog: minute-precise
 EXACT = "exact"  # known to the second
 
+# The two anchors of a stop where the ride waited:
+ARRIVAL = "arrival"
+DEPARTURE = "departure"
+
 
 class Anchor(NamedTuple):
     """The time the ride was at a route vertex."""
@@ -67,10 +79,20 @@ class Anchor(NamedTuple):
     time: float
     kind: str
     realtime: bool = False  # for stops: what really happened (see time_at_stop), not a scheduled guess
+    waiting: str = ""  # for a stop where the ride waited (two anchors): ARRIVAL or DEPARTURE
 
     @property
     def window_seconds(self):
         return 0 if self.kind == EXACT else ANCHOR_TIME_WINDOW_SECONDS
+
+    @property
+    def likely_time(self):
+        """When the ride was most likely there: in the middle of a stop's minute (where it waited: later in its
+        arrival minute and earlier in its departure minute, see WAIT_SHORTENED_SECONDS), otherwise at its time."""
+        if self.kind != STOP:
+            return self.time
+        shift = {ARRIVAL: WAIT_SHORTENED_SECONDS / 2, DEPARTURE: -WAIT_SHORTENED_SECONDS / 2}.get(self.waiting, 0)
+        return self.time + ANCHOR_TIME_WINDOW_SECONDS / 2 + shift
 
 
 class Stay(NamedTuple):
@@ -150,11 +172,12 @@ def wait_at_stops(route, stays):
         if stay is None:
             continue
         arrival_index = len(new_route) - 1
-        anchors.append(Anchor(arrival_index, stay.arrival, STOP, stay.realtime))
         if stay.departure >= stay.arrival + 60:
+            anchors.append(Anchor(arrival_index, stay.arrival, STOP, stay.realtime, ARRIVAL))
             new_route.append(list(vertex))
-            anchors.append(Anchor(len(new_route) - 1, stay.departure, STOP, stay.realtime))
+            anchors.append(Anchor(len(new_route) - 1, stay.departure, STOP, stay.realtime, DEPARTURE))
         else:
+            anchors.append(Anchor(arrival_index, stay.arrival, STOP, stay.realtime))
             stay = stay._replace(departure=stay.arrival)
         new_stays.append(stay._replace(index=arrival_index))
     return new_route, anchors, new_stays
@@ -486,11 +509,8 @@ def fit_anchor_times(anchors, distance_along_route, average_speed):
 
     chosen = []
     for i, anchor in enumerate(anchors):
-        # Trip endpoints and exact anchors prefer their exact time, stops the middle of their minute.
-        if anchor.kind == STOP:
-            preferred = math.floor(anchor.time + ANCHOR_TIME_WINDOW_SECONDS / 2)
-        else:
-            preferred = round(anchor.time)
+        # Trip endpoints and exact anchors prefer their exact time, stops where the ride most likely was.
+        preferred = math.floor(anchor.likely_time) if anchor.kind == STOP else round(anchor.time)
         minimum = max(earliest[i], chosen[-1] + durations[i - 1] if chosen else earliest[i])
         chosen.append(min(latest[i], max(minimum, preferred)))
     return chosen
@@ -615,16 +635,11 @@ def combine_anchors(start, end, stops, exact, distance_along_route):
     return kept_stops, exact, warnings
 
 
-def likely_time(anchor):
-    """When the ride was most likely at an anchor: in the middle of a stop's minute, otherwise at its time."""
-    return anchor.time + ANCHOR_TIME_WINDOW_SECONDS / 2 if anchor.kind == STOP else anchor.time
-
-
 def scheduled_stop_agrees(stop, before, after, meters):
     """Does the time between the anchors before and after the stop (spread by distance) fall
     into the stop's minute, give or take SCHEDULED_STOP_MAX_DEVIATION_SECONDS?"""
     share = (meters(stop) - meters(before)) / (meters(after) - meters(before))
-    time_there = likely_time(before) + share * (likely_time(after) - likely_time(before))
+    time_there = before.likely_time + share * (after.likely_time - before.likely_time)
     return (stop.time - SCHEDULED_STOP_MAX_DEVIATION_SECONDS
             <= time_there <= stop.time + ANCHOR_TIME_WINDOW_SECONDS + SCHEDULED_STOP_MAX_DEVIATION_SECONDS)
 

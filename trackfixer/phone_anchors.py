@@ -33,7 +33,7 @@ from typing import NamedTuple
 
 from .config import tuning_number
 from .converter import (ANCHOR_TIME_WINDOW_SECONDS, ENDPOINT, Anchor, combine_anchors, insert_exact_anchor_vertices,
-                        likely_time, trip_basis)
+                        trip_basis)
 from .phone_points import STATION_RADIUS_METERS, is_trip_point
 
 MAX_ACCURACY_METERS = tuning_number("PHONE_ANCHOR_MAX_ACCURACY_METERS", 30)
@@ -291,7 +291,7 @@ def timeline_with(basis, exact_anchors):
 def timeline(start, end, stops, exact, distance_along_route):
     """[(meters along the route, likely time there)] of the anchors, in route order."""
     anchors = sorted([start, end] + stops + exact, key=lambda anchor: anchor.index)
-    return [(distance_along_route[anchor.index], likely_time(anchor)) for anchor in anchors]
+    return [(distance_along_route[anchor.index], anchor.likely_time) for anchor in anchors]
 
 
 def time_at(times, meters):

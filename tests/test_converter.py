@@ -127,6 +127,24 @@ class ConverterTest(unittest.TestCase):
         self.assertTrue(utc("2026-11-12 09:00:00") <= departure <= utc("2026-11-12 09:00:59"))
         self.assertFalse([warning for warning in warnings if "Inconsistent" in warning])
 
+    def test_a_stop_arriving_and_leaving_in_the_next_minute_is_short(self):
+        # Like U6 Nauener Platz on 2026-12-01: arrival 15:11, departure 15:12, end 15:13. In the middle of
+        # both minutes, the train stood still for a whole minute and had 31 seconds left for 700 m.
+        row = s_bahn_trip_row(bellevue_time="2026-11-12 09:01:00", tiergarten_time="2026-11-12 09:03:00")
+        waypoints = json.loads(row["waypoints"])
+        waypoints[1]["stop"]["dep_rt"] = "2026-11-12 09:02:00"
+        route, _ = convert_trip(dict(row, waypoints=json.dumps(waypoints)))
+
+        at_bellevue = [point["timestamp"] for point in route
+                       if distance_meters([point["longitude"], point["latitude"]], STATIONS["Bellevue"]) < 30]
+        arrival, departure = at_bellevue
+        self.assertTrue(utc("2026-11-12 09:01:30") <= arrival <= utc("2026-11-12 09:01:59"))
+        self.assertTrue(utc("2026-11-12 09:02:00") <= departure <= utc("2026-11-12 09:02:29"))
+        self.assertLessEqual(departure - arrival, 30)
+        meters_per_second = distance_meters(STATIONS["Bellevue"], STATIONS["Tiergarten"]) / (
+            route[-1]["timestamp"] - departure)
+        self.assertLess(meters_per_second * 3.6, 80)
+
     def test_without_exact_anchors_nothing_changes(self):
         self.assertEqual(convert_trip(s_bahn_trip_row()), convert_trip(s_bahn_trip_row(), exact_anchors=[]))
 
