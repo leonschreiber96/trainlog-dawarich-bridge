@@ -25,10 +25,15 @@ DRAWN_TRIP_TRACKER_PREFIX = "trackfixer-"
 TIME_BUFFER_SECONDS = tuning_number("PHONE_POINTS_TIME_BUFFER_MINUTES", 3) * 60
 MAX_DISTANCE_FROM_ROUTE_METERS = tuning_number("PHONE_POINTS_MAX_DISTANCE_FROM_ROUTE_METERS", 50)
 
-# ...except at the station itself: a point there just before departure or just after arrival
-# is you waiting or getting off. It's where your walk to or from the station starts, so it
-# stays. (Platforms are long, and the station's position in trainlog is just one spot of it.)
+# ...except at the station itself: a point there before departure or after arrival is you
+# waiting or getting off. It's where your walk to or from the station starts, so it stays, even
+# inside the trip's time. (Platforms are long, and the station's position in trainlog is just one
+# spot of it.)
 STATION_RADIUS_METERS = tuning_number("STATION_RADIUS_METERS", 150)
+# trainlog only has the departure's minute, and the trip starts at its first second. The phone mostly
+# records nothing while you wait, and its next point when the ride moves off, in that minute: at the
+# station, it's still where your walk ends, as a point there just after the arrival minute began is.
+DEPARTURE_MINUTE_SECONDS = 59
 
 # If most phone points recorded during a trip are this far from its route, the trip's
 # time in trainlog is probably wrong (wrong day, time zone...). Nothing gets deleted then.
@@ -55,27 +60,32 @@ def is_trip_point(point):
 
 def phone_points_during_trip(route, points_around_trip):
     """Phone points recorded while riding: all of them inside the trip's time, plus
-    those just before or after it that lie on the route, away from the station."""
+    those just before or after it that lie on the route, except at the station."""
     trip_start = route[0]["timestamp"]
     trip_end = route[-1]["timestamp"]
 
     found = []
     for point in points_around_trip:
-        if is_trip_point(point):
+        if is_trip_point(point) or at_station(point, route):
             continue
         inside_trip_time = trip_start <= point["timestamp"] <= trip_end
         inside_buffer_time = trip_start - TIME_BUFFER_SECONDS <= point["timestamp"] <= trip_end + TIME_BUFFER_SECONDS
         if inside_trip_time:
             found.append(point)
-        elif (inside_buffer_time and distance_to_route_meters(point, route) <= MAX_DISTANCE_FROM_ROUTE_METERS
-              and not at_station(point, route)):
+        elif inside_buffer_time and distance_to_route_meters(point, route) <= MAX_DISTANCE_FROM_ROUTE_METERS:
             found.append(point)
     return found
 
 
 def at_station(point, route):
-    """For a point before the trip: is it at the departure station? After the trip: at the arrival station?"""
-    station = route[0] if point["timestamp"] < route[0]["timestamp"] else route[-1]
+    """Is it at the departure station before the ride left (until its departure minute is over),
+    or at the arrival station after the ride arrived?"""
+    if point["timestamp"] <= route[0]["timestamp"] + DEPARTURE_MINUTE_SECONDS:
+        station = route[0]
+    elif point["timestamp"] > route[-1]["timestamp"]:
+        station = route[-1]
+    else:
+        return False
     return distance_to_segment_meters(point, station, station) <= STATION_RADIUS_METERS
 
 

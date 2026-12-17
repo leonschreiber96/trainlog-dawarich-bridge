@@ -18,11 +18,11 @@ class PhonePointsDuringTripTest(unittest.TestCase):
         route, _ = convert_trip(example_bus_trip_row())
         found = phone_points_during_trip(route, example_day_points())
 
-        # 12:25:33 (getting off at the destination stop, just after trainlog's arrival time)
-        # is kept: the walk from the stop starts there.
+        # 12:16:41 (waiting at the stop, in trainlog's departure minute) and 12:25:33 (getting off at the
+        # destination stop, just after trainlog's arrival time) are kept: the walks end and start there.
         self.assertEqual(
             [berlin_time(point["timestamp"]) for point in found],
-            ["12:16:41", "12:17:41", "12:19:48", "12:20:52", "12:21:56", "12:23:04", "12:24:15"],
+            ["12:17:41", "12:19:48", "12:20:52", "12:21:56", "12:23:04", "12:24:15"],
         )
         self.assertFalse(trip_time_looks_wrong(route, found))
 
@@ -41,6 +41,21 @@ class PhonePointsDuringTripTest(unittest.TestCase):
         still_on_the_bus = phone_point(trip_end + 60, position_along_bus_route(0.85))  # ~270 m before the stop
         found = phone_points_during_trip(route, [waiting_at_the_stop, getting_off, still_on_the_bus])
         self.assertEqual(found, [still_on_the_bus])
+
+    def test_a_point_at_the_stop_in_the_departure_minute_is_kept(self):
+        # The phone records nothing while you wait, and its next point as the bus moves off: the walk ends there.
+        route, _ = convert_trip(example_bus_trip_row())
+        trip_start = route[0]["timestamp"]
+
+        def phone_point(timestamp, position):
+            latitude, longitude = meters_to_latitude_longitude(position)
+            return {"timestamp": timestamp, "latitude": str(latitude), "longitude": str(longitude),
+                    "tracker_id": APP_TRACKER_ID}
+
+        moving_off = phone_point(trip_start + 40, position_along_bus_route(0.02))  # ~40 m from the stop
+        a_minute_later = phone_point(trip_start + 70, position_along_bus_route(0.02))
+        found = phone_points_during_trip(route, [moving_off, a_minute_later])
+        self.assertEqual(found, [a_minute_later])
 
     def test_a_trip_logged_at_the_wrong_time_is_recognized(self):
         # A trip at the same time as the bus ride, but about 5 km away: the phone was
@@ -116,6 +131,17 @@ class TripTrackCheckTest(unittest.TestCase):
             self.walk_to_the_stop + self.trip_points + canteen_in_the_walk_track)
         self.assertIn("straight line across the bus ride", description)
         self.assertTrue(resending_can_fix_it)
+
+    def test_walk_ending_at_the_stop_in_the_departure_minute(self):
+        last = self.walk_to_the_stop[-1]
+        at_the_stop = dict(last, timestamp=self.route[0]["timestamp"] + 30,
+                           latitude=self.route[0]["latitude"], longitude=self.route[0]["longitude"])
+        self.assertIsNone(self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points + self.canteen))
+
+        canteen_in_the_walk_track = [dict(point, track_id=self.WALK_TRACK) for point in self.canteen]
+        description, _ = self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points
+                                    + canteen_in_the_walk_track)
+        self.assertIn("straight line across the bus ride", description)
 
     def test_nothing_is_judged_without_track_ids(self):
         # Older Dawarich versions don't say which track a point belongs to.
