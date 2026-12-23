@@ -86,6 +86,7 @@ UNUSABLE = "unusable"  # not accurate enough, outside the trip's time, off the r
 AT_A_STOP = "at a stop"  # recorded while waiting at a stop, which trainlog's times already cover
 CONTRADICTS_STOP = "contradicts a realtime stop time"
 AT_DEPARTURE = "at the departure stop"  # the trip starts after it
+NOT_A_FIX = "not kept for timing"  # only in explain_phone_fixes, for its `others`
 
 
 class Candidate(NamedTuple):
@@ -228,13 +229,17 @@ def assess_phone_fixes(row, fixes):
     return departure_anchors + [[candidate.timestamp, round(candidate.meters, 1)] for candidate in selected], statuses
 
 
-def explain_phone_fixes(row, fixes):
+def explain_phone_fixes(row, fixes, others=(), sent_anchors=None):
     """For looking at a trip's timing by hand (the trip page): its route and stops, and for each phone fix
     what became of it, where it is along the route, when trainlog's own times (start, end, stops, without
     any phone fix) and the trip's times (with the phone fixes it's timed with) have the ride there, and
     which realtime stop times it contradicts.
+    others: further points to explain the same way (e.g. deleted ones), without any part in the timing.
+    sent_anchors: if given, the trip's times are those of the points sent with these, as Dawarich has them.
     Raises ValueError if the trip can't be converted."""
     exact_anchors, statuses = assess_phone_fixes(row, fixes)
+    if sent_anchors is not None:
+        exact_anchors = sent_anchors
     basis = trip_basis(row, [])
     route, distance_along_route = basis.route, basis.distance_along_route
     start = Anchor(0, basis.start, ENDPOINT)
@@ -251,8 +256,10 @@ def explain_phone_fixes(row, fixes):
         for number, stay in enumerate(basis.stays, 1)
     ]
 
+    without_anchors = row.get("type") in TRIP_TYPES_WITHOUT_PHONE_ANCHORS
     explained = []
-    for fix in sorted(fixes, key=lambda fix: fix["timestamp"]):
+    every_point = [(fix, True) for fix in fixes] + [(point, False) for point in others]
+    for fix, is_fix in sorted(every_point, key=lambda entry: entry[0]["timestamp"]):
         timestamp = int(fix["timestamp"])
         accuracy = float(fix["accuracy"]) if fix.get("accuracy") is not None else None
         inside = basis.start < timestamp < basis.end
@@ -260,11 +267,15 @@ def explain_phone_fixes(row, fixes):
                                           meters_at(times, timestamp)) if inside else None
         trainlog_time = time_at(times, meters) if meters is not None else None
         place_then = position_at(route, distance_along_route, meters_at(times, timestamp)) if inside else None
-        status = statuses.get(timestamp, UNUSABLE)
+        status = statuses.get(timestamp, UNUSABLE) if is_fix else NOT_A_FIX
+        why = ""
+        if without_anchors:
+            why = "this type of trip is timed by trainlog's times only"
+        elif status == UNUSABLE or (status == NOT_A_FIX and (accuracy is None or not inside or meters is None)):
+            why = why_unusable(timestamp, accuracy, inside, meters, trainlog_time)
         explained.append({
             "timestamp": timestamp, "latitude": float(fix["latitude"]), "longitude": float(fix["longitude"]),
-            "accuracy": accuracy, "status": status,
-            "why": why_unusable(timestamp, accuracy, inside, meters, trainlog_time) if status == UNUSABLE else "",
+            "accuracy": accuracy, "status": status, "why": why,
             "meters": meters, "trainlog_time": trainlog_time,
             # when the trip's times, with the phone fixes it's timed with, have the ride there
             "timed_time": time_at(timed_times, meters) if meters is not None else None,

@@ -19,7 +19,7 @@
       <span class="sub"><span class="only-narrow">{{ trip.start_datetime[:16] }} · </span>{{ trip.type }} · {{ "%.1f" | format(trip.kilometers) }} km in {{ trip.minutes }} min{% if trip.status_detail %} · {{ trip.status_detail }}{% endif %}</span></td>
     <td>{% if trip.status %}{{ trip_badge(trip) }}
       {% else %}<span class="badge planned" title="Saved; the next run sends it.">waiting for a run</span>{% endif %}</td>
-    <td class="number">{{ deleted_counts.get(trip.uid) or trip.phone_points_deleted or "" }}</td>
+    <td class="number">{% if trip.sent_point_count %}<a href="{{ url_for('trip_details', uid=trip.uid) }}">{{ deleted_counts.get(trip.uid) or trip.phone_points_deleted or 0 }}</a>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

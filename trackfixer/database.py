@@ -353,6 +353,22 @@ def get_drawn_trip(drawn_trip_id):
         return connection.execute("SELECT * FROM drawn_trips WHERE id = ?", (drawn_trip_id,)).fetchone()
 
 
+def set_drawn_fix_ignored(drawn_trip_id, timestamp, ignored):
+    """Leave a phone point out of a drawn trip's timing, or use it again (as the editor does).
+    False if there's no such drawn trip, or it has no phone fix at that time."""
+    drawn_trip = get_drawn_trip(drawn_trip_id)
+    if drawn_trip is None or timestamp not in {fix["timestamp"] for fix in phone_fixes(drawn_trip_uid(drawn_trip_id))}:
+        return False
+    row = json.loads(drawn_trip["csv_row"])
+    timestamps = set(row.pop("ignored_phone_fixes", [])) - {timestamp}
+    if ignored:
+        timestamps.add(timestamp)
+    if timestamps:
+        row["ignored_phone_fixes"] = sorted(timestamps)
+    save_drawn_trip(drawn_trip_id, row, json.loads(drawn_trip["drawing"]))
+    return True
+
+
 def delete_drawn_trip(drawn_trip_id):
     """Its points are removed from Dawarich by the next run."""
     with connect() as connection:

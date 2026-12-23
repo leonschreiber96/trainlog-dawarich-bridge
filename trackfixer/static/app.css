@@ -74,10 +74,27 @@ details.fold > div { padding: 0 16px 16px; }
 .date { white-space: nowrap; }
 .only-narrow { display: none; }
 .sub { display: block; color: var(--muted); font-size: 13px; }
+.sub.only-narrow { display: none; }
 /* On a phone there's less room: some columns go, and what matters of them moves under the name */
 @media (max-width: 600px) {
   th, td { padding: 8px 6px; }
   .date { white-space: normal; }
   .wide-only { display: none; }
   .only-narrow { display: inline; }
+  .sub.only-narrow { display: block; }
+  #points th { white-space: normal; }
+  #points td button { padding: 3px 6px; }
 }
+
+/* Maps and their legends */
+.map { height: 58vh; min-height: 320px; border-radius: 10px; border: 1px solid var(--border); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; margin: 8px 0 0; color: var(--muted); }
+.swatch { background: #f2efe9; border-radius: 4px; margin-right: 6px; vertical-align: -4px; }
+
+/* Long tables scroll in place, under their headings */
+.table-wrapper.tall { max-height: 70vh; overflow: auto; }
+.tall th { position: sticky; top: 0; background: var(--surface); }
+table:not(.details) .detail { display: none; }
+tr.point { cursor: pointer; }
+td button { padding: 3px 9px; font-size: 13px; }
+tr.point:hover td { background: var(--background); }

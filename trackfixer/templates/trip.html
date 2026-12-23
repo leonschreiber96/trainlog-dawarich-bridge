@@ -1,36 +1,23 @@
 {% extends "base.html" %}
+{% from "_macros.html" import tip, trip_badge, swatch %}
 {% block title %}{{ trip.origin }} → {{ trip.destination }} · Track fixer{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-<style>
-  #map { height: 58vh; min-height: 320px; border-radius: 10px; border: 1px solid var(--border); }
-  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; margin: 8px 0 0; }
-  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%;
-                         margin-right: 6px; background: var(--dot); vertical-align: -1px; }
-  .legend .line::before { width: 16px; height: 0; border-radius: 0; border-top: 2px dashed var(--dot); background: none; vertical-align: 3px; }
-  tr.fix { cursor: pointer; }
-  tr.fix:hover td { background: var(--background); }
-  tr.fix.contradicts td:first-child { box-shadow: inset 3px 0 0 #e03131; }
-  tr.fix.used td:first-child { box-shadow: inset 3px 0 0 #2b8a3e; }
-  tr.fix.ignored td { color: var(--muted); }
-  tr.fix form { margin: 0; }
-  .filters label { display: flex; gap: 6px; align-items: center; }
-</style>
+<script src="{{ url_for('static', filename='map-points.js') }}"></script>
 {% endblock %}
 {% block content %}
 <p><a href="{{ url_for('trips') }}">← Trips</a></p>
-<div class="card">
-  <h2 style="margin-top: 0">{{ trip.origin }} → {{ trip.destination }}</h2>
-  <dl>
-    <dt>Start</dt><dd>{{ trip.start_datetime[:16] if trip.start_datetime else "" }} · {{ trip.trip_type }}</dd>
-    <dt>Status</dt><dd><span class="badge {{ trip.status }}">{{ trip_status_labels.get(trip.status, trip.status) }}</span>
-      {% if trip.sent_at %}<span class="muted">sent {{ trip.sent_at | local_time }}, {{ trip.sent_point_count }} points</span>{% endif %}</dd>
-    {% if trip.status_detail %}<dt>Notes</dt><dd>{{ trip.status_detail }}</dd>{% endif %}
-    <dt>trainlog uid</dt><dd>{{ trip.uid }}</dd>
-  </dl>
+<div class="card status-card">
+  <div>
+    <h2 style="margin: 0">{{ trip.origin }} → {{ trip.destination }}</h2>
+    <p>{{ trip.start_datetime[:16] if trip.start_datetime else "" }} · {{ trip.trip_type }} {{ trip_badge(trip) }}
+      {% if trip.sent_at %}<span class="muted">sent {{ trip.sent_at | local_time }}</span>{% endif %}</p>
+    {% if trip.status_detail %}<p class="muted">{{ trip.status_detail }}</p>{% endif %}
+  </div>
+  {% if drawn_trip_id %}<a class="button" href="{{ url_for('edit_drawn_trip', drawn_trip_id=drawn_trip_id) }}">Edit drawing</a>{% endif %}
 </div>
 
 {% if gone_with_points %}
@@ -44,170 +31,284 @@
 </div>
 {% endif %}
 
-{% if error %}
-<div class="flash error-message" style="margin-top: 16px">This trip can't be converted: {{ error }}</div>
-{% else %}
+{% if error %}<div class="flash error-message" style="margin-top: 16px">This trip can't be converted: {{ error }}</div>{% endif %}
 
-<h2>Map</h2>
-<div id="map"></div>
-<div class="legend muted">
-  <span style="--dot: #7048e8">route (trainlog)</span>
-  <span style="--dot: #9a9a94">stops with a time (white circles, a dark ring if realtime)</span>
-  <span style="--dot: #2b8a3e">phone points that time the trip</span>
-  <span style="--dot: #e03131">phone points contradicting a realtime stop time</span>
-  <span style="--dot: #2f6fdb">phone points not needed (trainlog's times were close enough)</span>
-  <span style="--dot: #9a9a94">phone points not used (ignored, at a stop, or unusable)</span>
-  <span class="line" style="--dot: #e03131">from a phone point to where trainlog's times have the ride at that moment</span>
+<p>
+  {% if summary.deleted %}
+    <strong>{{ summary.deleted }} phone point{{ "s" if summary.deleted > 1 }} deleted</strong>{% if summary.timing %}, {{ summary.timing }} of them time{{ "s" if summary.timing == 1 }} the trip{% endif %}.
+    {% if summary.typical_accuracy is not none %}Accuracy typically {{ summary.typical_accuracy | distance }}, at worst {{ summary.worst_accuracy | distance }}.{% endif %}
+    {% if summary.typical_apart is not none %}Phone and trip typically {{ summary.typical_apart | duration }} apart, at most {{ summary.worst_apart | duration }}.
+      {{ tip("tip-apart", "For each deleted point: its time, against when the trip as sent is at that place. Small numbers mean the trip moves as your phone did.") }}{% endif %}
+  {% else %}<span class="muted">No deleted phone points are recorded for this trip.</span>{% endif %}
+</p>
+
+<div id="map" class="map"></div>
+<div class="legend">
+  <span>{{ swatch("route") }}the trip's route</span>
+  {% if timing and timing.stops %}<span>{{ swatch("stop") }}stop with a time (dark: realtime)</span>{% endif %}
+  <span>{{ swatch("deleted") }}deleted phone point</span>
+  <span>{{ swatch("stays") }}still in Dawarich</span>
+  <span id="legend-unknown" hidden>{{ swatch("unknown") }}not known whether it's still there</span>
+  <span>{{ swatch("times") }}ring: times the trip</span>
+  <span>{{ swatch("left-out") }}dashed ring: left out by you</span>
+  <span>{{ swatch("apart") }}to where trainlog has the ride at that moment</span>
 </div>
+<p id="live-status" class="muted" role="status">Asking Dawarich for the points it has just before and after…</p>
 
-<h2>Phone points ({{ timing.fixes | length }})</h2>
-{% if timing.fixes %}
-<p class="muted">
-  "trainlog's times" are the trip's start and end and its stops with a time, with the time in between spread by
-  distance, before any phone point is used; "the trip's times" also use the phone points that time it (green).
-  A stop's minute counts as its middle (:30). "phone +1:05" means the phone was there 1 minute 5 seconds later.
-  Click a row to show the point on the map.
-</p>
-<p class="muted">
-  A phone point can be wrong, e.g. underground, where the phone guesses its place from cell towers. "Ignore"
-  leaves it out and sends the trip to Dawarich again; "Use again" undoes that.
-</p>
+<h2>Phone points</h2>
+{% if points %}
 <div class="filters">
-  <label><input type="checkbox" id="only-relevant" checked> Only points that time the trip, contradict a stop, or are ignored</label>
+  <label><input type="checkbox" id="only-relevant"> Only those that matter for the times</label>
+  <label><input type="checkbox" id="show-details"> Show where on the route</label>
 </div>
-<div class="table-wrapper">
-<table>
+{% endif %}
+<div class="table-wrapper tall">
+<table id="points">
+  <thead>
   <tr>
-    <th>Phone time</th><th>What became of it</th><th class="number">Accuracy</th><th class="number">Along the route</th>
-    <th>trainlog's times have the ride there at</th><th>The trip's times (as timed with phone points)</th><th>Why</th>
+    <th>Time</th>
+    <th class="wide-only">Point {{ tip("tip-place", "deleted: removed from Dawarich (a copy is in the backups).\nin Dawarich: still there, asked for just now.\nunknown: no record of deleting it, and Dawarich hasn't said.") }}</th>
+    <th class="number">Accuracy {{ tip("tip-accuracy", "How far off the phone said the point could be. Unknown for points of the iOS Shortcut.") }}</th>
+    <th>Timing {{ tip("tip-timing", "What the point did for the trip's times.\ntimes the trip: the trip passes there at the phone's time.\nnot needed: the trip's times were close enough to it anyway.\nnot used: the reason is under it.\nLeave out a wrong one (e.g. guessed underground). The trip is then sent again, which loses a transport mode you corrected on it in Dawarich.") }}</th>
+    <th class="number wide-only">Off by {{ tip("tip-off", "The point's time against when the trip as sent is at that place. +0:20: the phone was there 20 seconds after the trip.") }}</th>
+    <th class="detail number">Along the route</th><th class="detail">trainlog's times</th><th class="detail">Trip's times</th>
     <th></th>
   </tr>
-  {% for fix in timing.fixes %}
-  <tr class="fix {{ 'contradicts' if fix.status.startswith('contradicts') else fix.status | replace(' ', '-') }}"
-      data-index="{{ loop.index0 }}"
-      data-relevant="{{ 'yes' if fix.status in ('used', 'ignored') or fix.status.startswith('contradicts') or fix.contradicted_stops else 'no' }}">
-    <td class="nowrap">{{ fix.timestamp | clock_time }}</td>
-    <td>{{ fix.status }}</td>
-    <td class="number">{{ fix.accuracy | distance if fix.accuracy is not none else "" }}</td>
-    <td class="number nowrap">{{ fix.meters | distance if fix.meters is not none else "off the route" }}</td>
-    <td class="nowrap">{% if fix.trainlog_time is not none %}{{ fix.trainlog_time | clock_time }}
-      <span class="muted">(phone {{ (fix.timestamp - fix.trainlog_time) | seconds_off }})</span>{% endif %}</td>
-    <td class="nowrap">{% if fix.timed_time is not none %}{{ fix.timed_time | clock_time }}
-      <span class="muted">(phone {{ (fix.timestamp - fix.timed_time) | seconds_off }})</span>{% endif %}</td>
-    <td>
-      {% for stop in fix.contradicted_stops %}
-        {% if stop.side == "before" %}
-          Still {{ stop.meters_away | distance }} before {{ stop.name }}, but trainlog has the ride arrive there at {{ stop.time | clock_time }}.
-        {% else %}
-          Already {{ stop.meters_away | distance }} past {{ stop.name }}, but trainlog has the ride leave there only at {{ stop.time | clock_time }}.
-        {% endif %}
-      {% endfor %}
-      <span class="muted">{{ fix.why }}</span>
-    </td>
-    <td>
-      <form method="post" action="{{ url_for('ignore_phone_point', uid=trip.uid, timestamp=fix.timestamp) }}"
-            onclick="event.stopPropagation()">
-        <input type="hidden" name="ignored" value="{{ 'no' if fix.status == 'ignored' else 'yes' }}">
-        <button type="submit" class="nowrap">{{ "Use again" if fix.status == "ignored" else "Ignore" }}</button>
-      </form>
-    </td>
+  </thead>
+  <tbody>
+  {% for point in points %}
+  <tr class="point" data-index="{{ loop.index0 }}" data-time="{{ point.timestamp }}" data-lat="{{ point.latitude }}"
+      data-lon="{{ point.longitude }}" data-relevant="{{ 'yes' if point.relevant else 'no' }}">
+    <td class="nowrap">{{ point.timestamp | clock_time }}<span class="sub only-narrow place">{{ "deleted" if point.deleted else "unknown" }}</span></td>
+    <td class="wide-only place">{{ "deleted" if point.deleted else "unknown" }}</td>
+    <td class="number nowrap">{% if point.accuracy is not none %}{{ point.accuracy | distance }}{% else %}<span class="muted">unknown</span>{% endif %}</td>
+    <td>{{ point.role }}
+      {% if point.why %}<span class="sub">{{ point.why }}</span>{% endif %}
+      {% if point.off_by is not none %}<span class="sub only-narrow">off by {{ point.off_by | seconds_off }}</span>{% endif %}
+      {% for stop in point.contradicted_stops %}
+        <span class="sub">{% if stop.side == "before" %}Still {{ stop.meters_away | distance }} before {{ stop.name }}, but trainlog has the ride arrive there at {{ stop.time | clock_time }}.{% else %}Already {{ stop.meters_away | distance }} past {{ stop.name }}, but trainlog has the ride leave there only at {{ stop.time | clock_time }}.{% endif %}</span>
+      {% endfor %}</td>
+    <td class="number nowrap wide-only">{{ point.off_by | seconds_off }}</td>
+    <td class="detail number nowrap">{% if point.meters is not none %}{{ point.meters | distance }}{% endif %}</td>
+    <td class="detail nowrap">{{ point.trainlog_time | clock_time }}</td>
+    <td class="detail nowrap">{{ point.timed_time | clock_time }}</td>
+    <td>{% if point.is_fix and can_choose %}
+      <form method="post" action="{{ url_for('ignore_phone_point', uid=trip.uid, timestamp=point.timestamp) }}"
+            onsubmit="return confirm('Send this trip to Dawarich again with this change? A transport mode you corrected on it there is lost.')">
+        <input type="hidden" name="ignored" value="{{ 'no' if point.status == 'ignored' else 'yes' }}">
+        <button type="submit" class="nowrap">{{ "Use again" if point.status == "ignored" else "Leave out" }}</button>
+      </form>{% endif %}</td>
   </tr>
   {% endfor %}
+  </tbody>
 </table>
 </div>
-<p id="nothing-relevant" class="muted" hidden>No phone point times the trip, contradicts a stop, or is ignored. Untick the box to see all.</p>
-{% else %}
-<p class="muted">No phone points were kept for this trip.</p>
-{% endif %}
+<p id="no-points" class="muted" {% if points %}hidden{% endif %}>No phone points were kept or recorded for this trip.</p>
 
-<h2>Stops with a time ({{ timing.stops | length }})</h2>
-<div class="table-wrapper">
-<table>
-  <tr><th>Stop</th><th class="number">Along the route</th><th>Arrival</th><th>Departure</th><th>Times</th></tr>
-  <tr><td>{{ trip.origin }} (start)</td><td class="number">0 m</td><td></td>
-      <td>{{ timing.start | clock_time }}</td><td class="muted">delay included</td></tr>
-  {% for stop in timing.stops %}
-  <tr>
-    <td>{{ stop.name }}</td>
-    <td class="number">{{ stop.meters | distance }}</td>
-    <td>{{ stop.arrival | clock_time }}</td>
-    <td>{{ stop.departure | clock_time if stop.departure != stop.arrival else "" }}</td>
-    <td>{% if stop.realtime %}realtime{% else %}<span class="muted">scheduled</span>{% endif %}</td>
-  </tr>
-  {% endfor %}
-  <tr><td>{{ trip.destination }} (end)</td><td class="number">{{ timing.total_meters | distance }}</td>
-      <td>{{ timing.end | clock_time }}</td><td></td><td class="muted">delay included</td></tr>
-</table>
-</div>
+{% if timing %}
+<details class="fold">
+  <summary>Stops and their times</summary>
+  <div class="table-wrapper">
+  <table>
+    <tr><th>Stop</th><th class="number">Along the route</th><th>Arrival</th><th>Departure</th><th>Times</th></tr>
+    <tr><td>{{ trip.origin }} (start)</td><td class="number">0 m</td><td></td>
+        <td>{{ timing.start | clock_time }}</td><td class="muted">delay included</td></tr>
+    {% for stop in timing.stops %}
+    <tr>
+      <td>{{ stop.name }}</td>
+      <td class="number">{{ stop.meters | distance }}</td>
+      <td>{{ stop.arrival | clock_time }}</td>
+      <td>{{ stop.departure | clock_time if stop.departure != stop.arrival else "" }}</td>
+      <td>{% if stop.realtime %}realtime{% else %}<span class="muted">scheduled</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    <tr><td>{{ trip.destination }} (end)</td><td class="number">{{ timing.total_meters | distance }}</td>
+        <td>{{ timing.end | clock_time }}</td><td></td><td class="muted">delay included</td></tr>
+  </table>
+  </div>
+</details>
+{% endif %}
+<p class="muted">{{ "Drawn trip" if drawn_trip_id else "trainlog uid " ~ trip.uid }}{% if trip.sent_point_count %} · {{ trip.sent_point_count }} points sent{% endif %}</p>
 
 <script>
 (() => {
   const timing = {{ timing | tojson }};
-  const COLORS = {route: '#7048e8', used: '#2b8a3e', contradicts: '#e03131', notNeeded: '#2f6fdb', other: '#9a9a94'};
-  const colorOf = (fix) => fix.status === 'used' ? COLORS.used
-    : fix.status.startsWith('contradicts') || fix.contradicted_stops.length ? COLORS.contradicts
-    : fix.status === 'not needed' ? COLORS.notNeeded : COLORS.other;
+  const points = {{ points | tojson }};
+  const tripStart = {{ (timing.start if timing else (points[0].timestamp if points else none)) | tojson }};
+  const tripEnd = {{ (timing.end if timing else (points[-1].timestamp if points else none)) | tojson }};
+  const ownTrackerId = {{ own_tracker_id | tojson }};
+  const pointsUrl = {{ url_for('dawarich_points_for_map') | tojson }};
+  const AROUND_SECONDS = 15 * 60;
+  const MAX_SECONDS = 3 * 24 * 60 * 60;
+
   const pad = (number) => String(number).padStart(2, '0');
   const clock = (timestamp) => {
     const date = new Date(timestamp * 1000);
     return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   };
+  const metersText = (meters) => meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
+  const describe = (point, role) => [clock(point.timestamp), role,
+    point.accuracy === null || point.accuracy === undefined ? '' : `±${metersText(point.accuracy)}`]
+    .filter(Boolean).join(' · ');
 
   const map = L.map('map', {preferCanvas: true});
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
-  const routeLine = L.polyline(timing.route, {color: COLORS.route, weight: 5, opacity: 0.7}).addTo(map);
-  map.fitBounds(routeLine.getBounds(), {padding: [20, 20]});
 
-  for (const stop of timing.stops) {
-    const times = stop.departure !== stop.arrival
-      ? `arrives ${clock(stop.arrival)}, leaves ${clock(stop.departure)}` : clock(stop.arrival);
-    L.circleMarker([stop.latitude, stop.longitude], {
-      radius: 6, color: stop.realtime ? '#1d1d1b' : '#9a9a94', weight: stop.realtime ? 3 : 1.5,
-      fillColor: '#fff', fillOpacity: 1,
-    }).bindTooltip(`${stop.name}: ${times} (${stop.realtime ? 'realtime' : 'scheduled'})`).addTo(map);
+  const places = points.map((point) => [point.latitude, point.longitude]);
+  const bounds = L.latLngBounds(timing ? timing.route : places);
+  if (bounds.isValid()) map.fitBounds(bounds, {padding: [20, 20], maxZoom: 17});
+  else map.setView([51, 10], 6);
+
+  if (timing) {
+    L.polyline(timing.route, {color: MAP_COLORS.route, weight: 5, opacity: 0.8, interactive: false}).addTo(map);
+    for (const stop of timing.stops) {
+      const times = stop.departure !== stop.arrival
+        ? `arrives ${clock(stop.arrival)}, leaves ${clock(stop.departure)}` : clock(stop.arrival);
+      L.circleMarker([stop.latitude, stop.longitude], {
+        radius: 5, color: stop.realtime ? MAP_COLORS.ink : '#9a9a94', weight: stop.realtime ? 2.5 : 1.5,
+        fillColor: '#fff', fillOpacity: 1,
+      }).bindTooltip(document.createTextNode(`${stop.name}: ${times} (${stop.realtime ? 'realtime' : 'scheduled'})`))
+        .addTo(map);
+    }
   }
 
-  const markers = timing.fixes.map((fix) => {
-    const color = colorOf(fix);
-    const relevant = color === COLORS.used || color === COLORS.contradicts;
-    if (relevant && fix.trainlog_latitude !== null) {
-      L.polyline([[fix.latitude, fix.longitude], [fix.trainlog_latitude, fix.trainlog_longitude]],
-                 {color, weight: 2, dashArray: '5 5', opacity: 0.9, interactive: false}).addTo(map);
+  // One mark per row of the table, redrawn if Dawarich turns out to still have the point.
+  const marks = [];
+  const drawMark = (point, index) => {
+    if (marks[index]) map.removeLayer(marks[index].layer);
+    const times = point.status === 'used' || point.status === 'at the departure stop';
+    const kind = point.deleted ? 'deleted' : point.confirmed ? 'stays' : 'unknown';
+    marks[index] = phonePointMark(point.latitude, point.longitude, {kind, times, leftOut: point.status === 'ignored'});
+    marks[index].main.bindTooltip(describe(point, point.role));
+    marks[index].layer.addTo(map);
+  };
+  points.forEach((point, index) => {
+    if ((point.status === 'used' || point.contradicted_stops.length) && point.trainlog_latitude) {
+      L.polyline([[point.latitude, point.longitude], [point.trainlog_latitude, point.trainlog_longitude]],
+                 {color: MAP_COLORS.ink, weight: 1.5, dashArray: '4 3', interactive: false}).addTo(map);
     }
-    const offBy = fix.trainlog_time === null ? ''
-      : ` · trainlog's times: ${clock(fix.trainlog_time)} (${Math.round(fix.timestamp - fix.trainlog_time)} s)`;
-    return L.circleMarker([fix.latitude, fix.longitude], {
-      radius: relevant ? 6 : 4, color, weight: 1.5, fillColor: color, fillOpacity: relevant ? 0.85 : 0.4,
-    }).bindTooltip(`${clock(fix.timestamp)} · ${fix.status}${offBy}`
-                   + (fix.accuracy !== null ? ` · ±${Math.round(fix.accuracy)} m` : '')).addTo(map);
+    drawMark(point, index);
   });
 
-  document.querySelectorAll('tr.fix').forEach((row) => {
-    row.addEventListener('click', () => {
-      const marker = markers[Number(row.dataset.index)];
-      map.setView(marker.getLatLng(), Math.max(map.getZoom(), 15));
-      marker.openTooltip();
-      document.getElementById('map').scrollIntoView({behavior: 'smooth', block: 'center'});
-    });
+  const tbody = document.querySelector('#points tbody');
+  tbody.addEventListener('click', (event) => {
+    const row = event.target.closest('tr.point');
+    if (!row || event.target.closest('form')) return;
+    const mark = marks[Number(row.dataset.index)];
+    map.setView(mark.main.getLatLng(), Math.max(map.getZoom(), 15));
+    mark.main.openTooltip();
+    document.getElementById('map').scrollIntoView({behavior: 'smooth', block: 'center'});
   });
 
   const onlyRelevant = document.getElementById('only-relevant');
+  const filter = () => {
+    for (const row of tbody.querySelectorAll('tr.point')) {
+      row.hidden = Boolean(onlyRelevant && onlyRelevant.checked) && row.dataset.relevant !== 'yes';
+    }
+  };
   if (onlyRelevant) {
-    const filter = () => {
-      let shown = 0;
-      document.querySelectorAll('tr.fix').forEach((row) => {
-        row.hidden = onlyRelevant.checked && row.dataset.relevant !== 'yes';
-        if (!row.hidden) shown += 1;
-      });
-      document.getElementById('nothing-relevant').hidden = shown > 0;
-    };
     onlyRelevant.addEventListener('change', filter);
-    filter();
+    document.getElementById('show-details').addEventListener('change', (event) =>
+      document.getElementById('points').classList.toggle('details', event.target.checked));
   }
+
+  // --- The points Dawarich still has just before, during and after the trip ----------------
+
+  const status = document.getElementById('live-status');
+  const showPlace = (row, text) => { for (const place of row.querySelectorAll('.place')) place.textContent = text; };
+  const showUnknownLegend = () => {
+    document.getElementById('legend-unknown').hidden = !points.some((point) => !point.deleted && !point.confirmed);
+  };
+  const samePlace = (point, row) => point.timestamp === Number(row.dataset.time)
+    && Math.abs(point.latitude - Number(row.dataset.lat)) < 1e-5
+    && Math.abs(point.longitude - Number(row.dataset.lon)) < 1e-5;
+
+  function addLiveRow(point) {
+    // Without timing, the trip's start and end aren't known.
+    const role = !timing ? 'still there' : point.timestamp < tripStart ? 'before the trip'
+      : point.timestamp <= tripEnd ? 'during the trip' : 'after the trip';
+    const row = document.createElement('tr');
+    row.className = 'point';
+    row.dataset.index = marks.length;
+    row.dataset.time = point.timestamp;
+    row.dataset.relevant = 'no';
+    const cell = (text, className = '') => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      td.className = className;
+      row.append(td);
+      return td;
+    };
+    const under = document.createElement('span');
+    under.className = 'sub only-narrow';
+    under.textContent = 'in Dawarich';
+    cell(clock(point.timestamp), 'nowrap').append(under);
+    cell('in Dawarich', 'wide-only');
+    cell(point.accuracy === null || point.accuracy === undefined ? 'unknown' : metersText(point.accuracy), 'number nowrap');
+    cell(point.anomaly ? `${role}; flagged by Dawarich as GPS noise` : role, 'muted');
+    cell('', 'number wide-only');
+    for (let detail = 0; detail < 3; detail++) cell('', 'detail');
+    cell('');
+    const later = [...tbody.querySelectorAll('tr.point')].find((other) => Number(other.dataset.time) > point.timestamp);
+    tbody.insertBefore(row, later || null);
+    document.getElementById('no-points').hidden = true;
+    const mark = phonePointMark(point.latitude, point.longitude, {kind: 'stays'});
+    mark.main.bindTooltip(describe(point, role));
+    mark.layer.addTo(map);
+    marks.push(mark);
+  }
+
+  async function loadLivePoints() {
+    if (tripStart === null) {
+      status.textContent = '';
+      return;
+    }
+    const start = Math.floor(tripStart - AROUND_SECONDS);
+    const end = Math.min(Math.ceil(tripEnd + AROUND_SECONDS), start + MAX_SECONDS);
+    try {
+      const response = await fetch(`${pointsUrl}?start=${start}&end=${end}`);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      const rows = [...tbody.querySelectorAll('tr.point')];
+      let count = 0;
+      let notGone = 0;  // listed as deleted, but Dawarich has them
+      const found = new Set();
+      for (const point of body) {
+        if (point.is_trip_point || point.tracker_id === ownTrackerId) continue;
+        count += 1;
+        const row = rows.find((candidate) => samePlace(point, candidate));
+        if (row) {
+          showPlace(row, 'in Dawarich');
+          const index = Number(row.dataset.index);
+          if (points[index].deleted) notGone += 1;
+          Object.assign(points[index], {deleted: false, confirmed: true});
+          found.add(index);
+          drawMark(points[index], index);
+        } else {
+          addLiveRow(point);
+        }
+      }
+      // What Dawarich was asked about and doesn't have is gone, recorded or not.
+      points.forEach((point, index) => {
+        if (point.deleted || found.has(index) || point.timestamp < start || point.timestamp > end) return;
+        point.deleted = true;
+        showPlace(rows[index], 'deleted');
+        drawMark(point, index);
+      });
+      showUnknownLegend();
+      const until = end < tripEnd + AROUND_SECONDS ? '3 days after that' : '15 minutes after the trip';
+      status.textContent = `Dawarich has ${count || 'no'} phone point${count === 1 ? '' : 's'} from 15 minutes before to ${until}.`
+        + (notGone ? ` ${notGone} of those counted as deleted ${notGone === 1 ? 'is' : 'are'} still there.` : '');
+      filter();
+    } catch (error) {
+      status.textContent = `Couldn't ask Dawarich for the points around the trip: ${error.message}`;
+    }
+  }
+  showUnknownLegend();
+  loadLivePoints();
 })();
 </script>
-{% endif %}
 {% endblock %}

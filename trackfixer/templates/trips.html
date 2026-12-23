@@ -20,8 +20,8 @@
   {% for trip in trips %}
   <tr>
     <td class="date wide-only">{{ trip.start_datetime[:16] if trip.start_datetime and trip.start_datetime|length > 2 else "" }}</td>
-    <td>{% if drawn_trip_id_of(trip.uid) is not none and trip.status != "removed" %}<a href="{{ url_for('edit_drawn_trip', drawn_trip_id=drawn_trip_id_of(trip.uid)) }}">{{ trip.origin }} → {{ trip.destination }}</a>{% else %}<a href="{{ url_for('trip_details', uid=trip.uid) }}">{{ trip.origin }} → {{ trip.destination }}</a>{% endif %}
-      <span class="sub"><span class="only-narrow">{{ trip.start_datetime[:16] if trip.start_datetime and trip.start_datetime|length > 2 else "" }} · </span>{{ trip.trip_type }}{% if drawn_trip_id_of(trip.uid) is not none %}, drawn{% endif %}{% if trip.status_detail %} · {{ trip.status_detail }}{% endif %}</span></td>
+    <td><a href="{{ url_for('trip_details', uid=trip.uid) }}">{{ trip.origin }} → {{ trip.destination }}</a>
+      <span class="sub"><span class="only-narrow">{{ trip.start_datetime[:16] if trip.start_datetime and trip.start_datetime|length > 2 else "" }} · </span>{{ trip.trip_type }}{% if drawn_trip_id_of(trip.uid) is not none %}, drawn{% if trip.status != "removed" %} (<a href="{{ url_for('edit_drawn_trip', drawn_trip_id=drawn_trip_id_of(trip.uid)) }}">edit</a>){% endif %}{% endif %}{% if trip.status_detail %} · {{ trip.status_detail }}{% endif %}</span></td>
     <td>{{ trip_badge(trip) }}</td>
     <td class="number">{{ deleted_counts.get(trip.uid) or trip.phone_points_deleted or "" }}</td>
   </tr>

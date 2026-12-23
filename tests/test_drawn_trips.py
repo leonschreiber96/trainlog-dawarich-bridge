@@ -259,9 +259,9 @@ class DrawnTripPagesTest(unittest.TestCase):
     def test_the_map_gets_dawarichs_points_of_the_day(self):
         dawarich = FakeDawarich(example_day_points())
         with unittest.mock.patch("trackfixer.web.DawarichClient", return_value=dawarich):
-            response = self.client.get(f"/drawn-trips/dawarich-points?start={berlin_timestamp(12, 0)}"
+            response = self.client.get(f"/dawarich-points?start={berlin_timestamp(12, 0)}"
                                        f"&end={berlin_timestamp(13, 0)}")
-            too_long = self.client.get(f"/drawn-trips/dawarich-points?start=0&end={berlin_timestamp(13, 0)}")
+            too_long = self.client.get(f"/dawarich-points?start=0&end={berlin_timestamp(13, 0)}")
 
         points = response.get_json()
         self.assertEqual(len(points), len(dawarich.get_points(berlin_timestamp(12, 0), berlin_timestamp(13, 0))))

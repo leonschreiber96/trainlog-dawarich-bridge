@@ -14,9 +14,10 @@ from .converter import trip_time_range
 from .dawarich import VERSION_CHECKED, DawarichClient, DawarichError
 from .drawn_trips import (DRAWN_TRIP_TYPES, drawn_trips_for_list, form_values_for_editing,
                           stored_values_for_editing, trip_from_form)
-from .phone_anchors import assess_phone_fixes, explain_phone_fixes, fixes_from_points
+from .phone_anchors import assess_phone_fixes, fixes_from_points
 from .phone_points import DRAWN_TRIP_UID_PREFIX, is_drawn_trip, is_trip_point, tracker_id_for_trip
 from .scheduler import next_nightly_run
+from .trip_page import trip_points
 from .trip_sync import is_gone_with_points, with_ignored_phone_fixes
 
 TRIP_STATUS_LABELS = {
@@ -92,6 +93,12 @@ def create_app(settings):
         return datetime.fromisoformat(iso_text).astimezone().strftime("%H:%M:%S") if iso_text else ""
 
     app.add_template_filter(run_changes, "changes")
+
+    @app.template_filter("duration")
+    def duration(seconds):
+        """1:05, or 8 s"""
+        whole = round(seconds)
+        return f"{whole} s" if whole < 60 else f"{whole // 60}:{whole % 60:02d} min"
     # Globals, not context: the macros in _macros.html use them.
     app.add_template_global(status_label)
     app.add_template_global(status_explanation)
@@ -158,20 +165,45 @@ def create_app(settings):
 
     @app.get("/trips/<uid>")
     def trip_details(uid):
-        """How a trainlog trip is timed: its stops and the phone points kept for it, on a map."""
+        """A trip's phone points, deleted and kept, on a map and in a table, and how it's timed."""
         trip = database.get_trip(uid)
         if trip is None:
             abort(404)
-        if is_drawn_trip(uid):
-            return redirect(url_for("edit_drawn_trip", drawn_trip_id=drawn_trip_id_of(uid)))
-        try:
-            row = with_ignored_phone_fixes(json.loads(trip["csv_row"]))
-            timing = explain_phone_fixes(row, database.phone_fixes(uid))
-            error = None
-        except ValueError as problem:
-            timing, error = None, str(problem)
-        return render_template("trip.html", trip=trip, timing=timing, error=error,
-                               gone_with_points=is_gone_with_points(trip))
+        row = json.loads(trip["csv_row"])
+        drawn_trip_id = drawn_trip_id_of(uid)
+        drawn_trip = database.get_drawn_trip(drawn_trip_id) if drawn_trip_id is not None else None
+        if drawn_trip is not None:  # as drawn now, with the points left out since it was last sent
+            row = dict(json.loads(drawn_trip["csv_row"]), uid=uid)
+        timing, error, points, summary = trip_points(trip, with_ignored_phone_fixes(row))
+        return render_template("trip.html", trip=trip, timing=timing, error=error, points=points, summary=summary,
+                               drawn_trip_id=drawn_trip_id if drawn_trip is not None else None,
+                               gone_with_points=is_gone_with_points(trip) and not is_drawn_trip(uid),
+                               can_choose=trip["status"] != database.REMOVED,
+                               own_tracker_id=tracker_id_for_trip(uid))
+
+    @app.post("/trips/<uid>/phone-points/<int:timestamp>")
+    def ignore_phone_point(uid, timestamp):
+        """Leave a phone point out of a trip's timing (or use it again), and send the trip again."""
+        trip = database.get_trip(uid)
+        if trip is None or trip["status"] == database.REMOVED:
+            abort(404)
+        ignored = request.form.get("ignored") == "yes"
+        drawn_trip_id = drawn_trip_id_of(uid)
+        if drawn_trip_id is None:
+            found = database.set_phone_fix_ignored(uid, timestamp, ignored)
+            trigger, options = runner.TRIP_PAGE, {"trip_uid": uid}
+        else:
+            found = database.set_drawn_fix_ignored(drawn_trip_id, timestamp, ignored)
+            trigger, options = runner.DRAWN_TRIP, {}
+        if not found:
+            abort(404)
+        what = "Phone point left out" if ignored else "Phone point used again"
+        if runner.start_run_in_background(settings, trigger, **options):
+            flash(f"{what}. The trip is being sent to Dawarich again; see the run on the Overview page.")
+        else:
+            flash(f"{what}. A run is still going, so Dawarich gets the trip's new times in the next run "
+                  "(Run now when this one is done, or tonight).")
+        return redirect(url_for("trip_details", uid=uid))
 
     @app.post("/trips/<uid>/delete-points")
     def delete_trip_points(uid):
@@ -182,22 +214,6 @@ def create_app(settings):
             flash("Its points are being deleted from Dawarich; see the run on the Overview page.")
         else:
             flash("A run is still going; try again when it's done.")
-        return redirect(url_for("trip_details", uid=uid))
-
-    @app.post("/trips/<uid>/phone-points/<int:timestamp>")
-    def ignore_phone_point(uid, timestamp):
-        """Ignore a phone point of a trainlog trip (or use it again), and send the trip again."""
-        if database.get_trip(uid) is None or is_drawn_trip(uid):
-            abort(404)
-        ignored = request.form.get("ignored") == "yes"
-        if not database.set_phone_fix_ignored(uid, timestamp, ignored):
-            abort(404)
-        what = "Phone point ignored" if ignored else "Phone point used again"
-        if runner.start_run_in_background(settings, runner.TRIP_PAGE, trip_uid=uid):
-            flash(f"{what}. The trip is being sent to Dawarich again; see the run on the Overview page.")
-        else:
-            flash(f"{what}. A run is still going, so Dawarich gets the trip's new times in the next run "
-                  "(Run now when this one is done, or tonight).")
         return redirect(url_for("trip_details", uid=uid))
 
     @app.get("/drawn-trips")
@@ -235,7 +251,7 @@ def create_app(settings):
         start_drawn_trip_run("Deleted")
         return redirect(url_for("drawn_trips"))
 
-    @app.get("/drawn-trips/dawarich-points")
+    @app.get("/dawarich-points")
     def dawarich_points_for_map():
         try:
             start, end = int(request.args["start"]), int(request.args["end"])
