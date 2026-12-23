@@ -296,6 +296,55 @@ class DrawnTripPagesTest(unittest.TestCase):
             response = self.client.post("/drawn-trips/phone-anchors", data=dict(walk_form(), drawn_trip_id="1"))
         self.assertIn("used", {fix["status"] for fix in response.get_json()["fixes"]})
 
+    def preview(self, dawarich, **changes):
+        with unittest.mock.patch("trackfixer.web.DawarichClient", return_value=dawarich):
+            response = self.client.post("/drawn-trips/phone-anchors", data=walk_form(**changes))
+        return response.get_json()
+
+    def test_the_map_shows_what_saving_would_delete(self):
+        dawarich = FakeDawarich(example_day_points())
+        preview = self.preview(dawarich)
+        self.client.post("/drawn-trips/new", data=walk_form())
+        sync_drawn_trips(dawarich, new_run_log())
+
+        deleted = [point["timestamp"] for point in database.deleted_points("drawn-1")]
+        self.assertTrue(deleted)
+        self.assertEqual(sorted(point["timestamp"] for point in preview["doomed"]), deleted)
+        self.assertFalse(preview["time_looks_wrong"])
+        # The editor gets them back, to show them on the map.
+        page = self.client.get("/drawn-trips/1").get_data(as_text=True)
+        for timestamp in deleted:
+            self.assertIn(f'"timestamp": {timestamp}', page)
+
+    def test_nothing_would_be_deleted_if_the_time_looks_wrong(self):
+        points = example_day_points()
+        for point in points:
+            point["latitude"] = str(float(point["latitude"]) + 0.1)  # the phone was 11 km away
+
+        preview = self.preview(FakeDawarich(points))
+
+        # Nor would any of them time the trip.
+        self.assertEqual((preview["doomed"], preview["fixes"], preview["time_looks_wrong"]), ([], [], True))
+
+    def test_of_two_points_in_one_second_only_the_one_that_would_be_deleted_is_named(self):
+        # A minute after the walk, far from where it ended: one point on its route, one well off it.
+        when = berlin_timestamp(12, 16, 30)
+        positions = [meters_to_latitude_longitude((40, -350)), meters_to_latitude_longitude((400, -350))]
+        points = [{"id": number, "timestamp": when, "tracker_id": "app", "accuracy": 8,
+                   "latitude": str(latitude), "longitude": str(longitude)}
+                  for number, (latitude, longitude) in enumerate(positions, 9001)]
+
+        preview = self.preview(FakeDawarich(points))
+
+        self.assertEqual(preview["doomed"],
+                         [{"timestamp": when, "latitude": positions[0][0], "longitude": positions[0][1]}])
+
+    def test_nothing_would_be_deleted_before_the_trip_is_over(self):
+        with unittest.mock.patch("trackfixer.trip_sync.time.time", return_value=berlin_timestamp(12, 10)):
+            preview = self.preview(FakeDawarich(example_day_points()))
+
+        self.assertEqual((preview["doomed"], preview["not_sent"]), ([], "Will be sent once the trip is over."))
+
     def test_the_trip_list_links_drawn_trips_to_their_editor(self):
         self.client.post("/drawn-trips/new", data=walk_form())
         sync_drawn_trips(FakeDawarich(), new_run_log())

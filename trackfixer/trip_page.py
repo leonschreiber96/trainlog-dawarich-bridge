@@ -1,11 +1,14 @@
 """What a trip's page shows: the phone points deleted for it and those kept to time it, each against the
-trip as it was sent."""
+trip as it was sent. And for the drawn trip editor, what saving a trip would do."""
 
 import statistics
 
 from . import database
+from .converter import trip_time_range
 from .phone_anchors import (AT_A_STOP, AT_DEPARTURE, CONTRADICTS_STOP, IGNORED, NOT_A_FIX, NOT_NEEDED, UNUSABLE, USED,
-                            explain_phone_fixes)
+                            assess_phone_fixes, explain_phone_fixes)
+from .phone_points import TIME_BUFFER_SECONDS, phone_points_during_trip, trip_time_looks_wrong
+from .trip_sync import reason_not_to_send, route_of_trip, with_fixes_from
 
 # The trip as sent didn't use the point, though today's rules would (e.g. sent by an earlier version).
 NOT_SENT = "not sent with it"
@@ -93,4 +96,33 @@ def summarise(points):
         "worst_accuracy": max(accuracies, default=None),
         "typical_apart": statistics.median(apart) if apart else None,
         "worst_apart": max(apart, default=None),
+    }
+
+
+def preview_of_saving(row, get_points):
+    """What saving a drawn trip as it is now would do with the phone points: the same steps a run takes
+    (trip_sync.plan_sending), without changing anything. get_points(start, end): Dawarich's points.
+    Returns the phone fixes with what becomes of each, the points that would be deleted (two devices can
+    record in the same second),
+    whether most points are so far from the route that none would be, and why the trip wouldn't be
+    sent yet, if so. Raises ValueError if the trip can't be converted."""
+    status, reason = reason_not_to_send(row)
+    if status:
+        return {"fixes": [], "doomed": [], "time_looks_wrong": False, "not_sent": reason}
+
+    start, end = trip_time_range(row)
+    points_around = get_points(start - TIME_BUFFER_SECONDS, end + TIME_BUFFER_SECONDS)
+    nominal_route, _ = route_of_trip(row)
+    recorded = phone_points_during_trip(nominal_route, points_around)
+    looks_wrong = trip_time_looks_wrong(nominal_route, recorded)
+    fixes, _ = with_fixes_from(row, [] if looks_wrong else recorded)
+    exact_anchors, statuses = assess_phone_fixes(row, fixes)
+    route, _ = route_of_trip(row, exact_anchors)
+    doomed = [] if looks_wrong else phone_points_during_trip(route, points_around)
+    return {
+        "fixes": [dict(fix, status=statuses[fix["timestamp"]]) for fix in fixes if start < fix["timestamp"] < end],
+        "doomed": [{"timestamp": point["timestamp"], "latitude": float(point["latitude"]),
+                    "longitude": float(point["longitude"])} for point in doomed],
+        "time_looks_wrong": looks_wrong,
+        "not_sent": "",
     }
