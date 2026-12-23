@@ -1,0 +1,6 @@
+{# A "?" that explains something: hover it, or click, tap or press Enter. The id must be unique on the page. #}
+{% macro tip(id, text) %}<button type="button" class="tip" popovertarget="{{ id }}" title="{{ text }}" aria-label="What is this?">?</button><span id="{{ id }}" class="tip-text" popover>{{ text }}</span>{% endmacro %}
+
+{% macro trip_badge(trip) %}<span class="badge {{ trip.status }}" title="{{ status_explanation(trip) }}">{{ status_label(trip) }}</span>{% endmacro %}
+
+{% macro run_badge(outcome) %}<span class="badge {{ 'running-outcome' if outcome == 'running' else outcome }}">{{ outcome }}</span>{% endmacro %}

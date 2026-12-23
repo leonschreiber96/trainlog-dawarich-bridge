@@ -477,6 +477,13 @@ def deleted_points(trip_uid):
     return [dict(row) for row in rows]
 
 
+def deleted_point_counts():
+    """{trip uid: how many deleted phone points are recorded for it}."""
+    with connect() as connection:
+        rows = connection.execute("SELECT trip_uid, COUNT(*) AS count FROM deleted_points GROUP BY trip_uid").fetchall()
+    return {row["trip_uid"]: row["count"] for row in rows}
+
+
 # --- What the app remembers about itself --------------------------------------------
 
 

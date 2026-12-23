@@ -220,6 +220,7 @@ def drawn_trips_for_list():
         )
         entries.append({
             "id": drawn_trip["id"],
+            "uid": row["uid"],
             "type": DRAWN_TRIP_TYPES.get(row["type"], {}).get("label", row["type"]),
             "origin": row["origin_station"],
             "destination": row["destination_station"],

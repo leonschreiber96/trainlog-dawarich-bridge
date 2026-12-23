@@ -26,6 +26,19 @@ TRIP_STATUS_LABELS = {
     database.FAILED: "failed",
     database.REMOVED: "deleted",
 }
+GONE_FROM_TRAINLOG_LABEL = "gone from trainlog"
+# For the links that count trips by status, where "removed" covers both.
+TRIP_STATUS_LINK_LABELS = {**TRIP_STATUS_LABELS, database.REMOVED: "gone or deleted"}
+
+TRIP_STATUS_EXPLANATIONS = {
+    "in Dawarich": "Its points are in Dawarich.",
+    "planned": "Not over yet; it's sent afterwards.",
+    "skipped": "Not sent: not a journey, or without exact times.",
+    "failed": "Couldn't be converted; the notes say why.",
+    "deleted": "Deleted in trainlog or on the Drawn trips page. It has no points in Dawarich.",
+    GONE_FROM_TRAINLOG_LABEL: "Missing from trainlog's export. Its points are still in Dawarich; if you deleted "
+                              "the trip, delete them on its page.",
+}
 
 # What the Overview page's test buttons do (see connection_checks.py).
 CONNECTION_CHECKS = {
@@ -74,9 +87,18 @@ def create_app(settings):
             return ""
         return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
 
+    @app.template_filter("clock_of")
+    def clock_of(iso_text):
+        return datetime.fromisoformat(iso_text).astimezone().strftime("%H:%M:%S") if iso_text else ""
+
+    app.add_template_filter(run_changes, "changes")
+    # Globals, not context: the macros in _macros.html use them.
+    app.add_template_global(status_label)
+    app.add_template_global(status_explanation)
+
     @app.context_processor
     def shared_template_values():
-        return {"run_is_going": runner.is_running(), "trip_status_labels": TRIP_STATUS_LABELS,
+        return {"run_is_going": runner.is_running(), "trip_status_labels": TRIP_STATUS_LINK_LABELS,
                 "drawn_trip_id_of": drawn_trip_id_of}
 
     @app.get("/")
@@ -130,6 +152,8 @@ def create_app(settings):
             trips=database.all_trips(status),
             selected_status=status,
             trip_counts=database.trip_counts_by_status(),
+            deleted_counts=database.deleted_point_counts(),
+            status_help="\n".join(f"{label}: {text}" for label, text in TRIP_STATUS_EXPLANATIONS.items()),
         )
 
     @app.get("/trips/<uid>")
@@ -178,7 +202,8 @@ def create_app(settings):
 
     @app.get("/drawn-trips")
     def drawn_trips():
-        return render_template("drawn_trips.html", drawn_trips=drawn_trips_for_list(), types=DRAWN_TRIP_TYPES)
+        return render_template("drawn_trips.html", drawn_trips=drawn_trips_for_list(),
+                               deleted_counts=database.deleted_point_counts())
 
     @app.get("/drawn-trips/new")
     def new_drawn_trip():
@@ -288,9 +313,36 @@ def create_app(settings):
         run = database.get_run(run_id)
         if run is None:
             abort(404)
-        return render_template("run.html", run=run, events=database.run_events(run_id))
+        events = database.run_events(run_id)
+        known_trips = {uid for uid in {event["trip_uid"] for event in events} if uid and database.get_trip(uid)}
+        return render_template("run.html", run=run, events=events, known_trips=known_trips)
 
     return app
+
+
+def status_label(trip):
+    """A trips table row's status, in words."""
+    if trip["status"] == database.REMOVED and trip["sent_fingerprint"] and not is_drawn_trip(trip["uid"]):
+        return GONE_FROM_TRAINLOG_LABEL
+    return TRIP_STATUS_LABELS.get(trip["status"], trip["status"])
+
+
+def status_explanation(trip):
+    return TRIP_STATUS_EXPLANATIONS.get(status_label(trip), "")
+
+
+def run_changes(run):
+    """What a run changed in Dawarich, in a few words. A run's counts are stored when it ends."""
+    changes = [(run["trips_sent"], "trip sent", "trips sent"),
+               (run["trips_removed"], "trip removed", "trips removed"),
+               (run["phone_points_deleted"], "phone point deleted", "phone points deleted")]
+    parts = [f"{count} {one if count == 1 else several}" for count, one, several in changes if count]
+    if parts:
+        return ", ".join(parts)
+    if run["outcome"] == database.RUNNING:
+        return ""
+    # A failed run, or one a restart interrupted, may have changed things before it stopped.
+    return "see its log" if run["outcome"] == database.FAILED_RUN else "nothing changed"
 
 
 def drawn_trip_id_of(trip_uid):

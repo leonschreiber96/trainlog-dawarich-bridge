@@ -1,41 +1,48 @@
 {% extends "base.html" %}
+{% from "_macros.html" import tip, run_badge %}
 {% block head %}
 <style>
   .connection { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center;
                 padding: 10px 0; border-top: 1px solid var(--border); }
-  .connection:first-of-type { margin-top: 8px; }
   .connection-result { grid-column: 1 / -1; margin: 0; font-size: 14px; overflow-wrap: anywhere; }
   .connection-result:empty { display: none; }
 </style>
 {% endblock %}
 {% block content %}
-<div class="cards">
-  <div class="card">
-    <dl>
-      <dt>Next nightly run</dt><dd>{{ next_run.strftime("%Y-%m-%d %H:%M") }}</dd>
-      <dt>Trips</dt>
-      <dd>
-        {% for status, label in trip_status_labels.items() if trip_counts.get(status) %}
-          <a href="{{ url_for('trips', status=status) }}">{{ trip_counts[status] }} {{ label }}</a>{% if not loop.last %} · {% endif %}
-        {% else %}<span class="muted">none yet</span>{% endfor %}
-      </dd>
-    </dl>
-    <div class="form-row">
-      <form method="post" action="{{ url_for('start_run') }}"><button class="primary" {% if run_is_going %}disabled{% endif %}>Run now</button></form>
-    </div>
+<div class="card status-card">
+  <div>
+    <p>
+      {% if runs %}
+        {% set last = runs[0] %}
+        Last run <a href="{{ url_for('run_details', run_id=last.id) }}">{{ last.started_at | local_time }}</a>
+        {{ run_badge(last.outcome) }} · {{ last | changes }}
+        {% if last.problem_count %}· <a href="{{ url_for('run_details', run_id=last.id) }}">{{ last.problem_count }} problem{{ "s" if last.problem_count > 1 }}</a>{% endif %}
+      {% else %}No runs yet.{% endif %}
+    </p>
+    <p class="muted">
+      Next nightly run {{ next_run.strftime("%Y-%m-%d %H:%M") }}
+      {% for status, label in trip_status_labels.items() if trip_counts.get(status) %}
+        · <a href="{{ url_for('trips', status=status) }}">{{ trip_counts[status] }} {{ label }}</a>
+      {% endfor %}
+    </p>
+    {% if dawarich_version and dawarich_version != version_checked %}
+    <p class="warning">Dawarich is version {{ dawarich_version }}, not {{ version_checked }}
+      {{ tip("tip-version", "How Dawarich cuts the phone's track where a trip is was checked with version " ~ version_checked ~ ". Nothing is wrong by itself; if a trip looks wrong on the map, that may be why.") }}</p>
+    {% endif %}
   </div>
+  <form method="post" action="{{ url_for('start_run') }}">
+    <button class="primary" {% if run_is_going %}disabled{% endif %}>Run now</button>
+  </form>
+</div>
 
-  <div class="card">
-    <strong>Connections</strong>
+<details class="fold">
+  <summary>Connections</summary>
+  <div>
     <div class="connection">
       <div>Dawarich <span class="muted">{{ settings.dawarich_url }}</span></div>
       <button type="button" data-test-url="{{ url_for('test_connection', name='dawarich') }}">Test</button>
       <p class="connection-result" aria-live="polite"></p>
     </div>
-    {% if dawarich_version and dawarich_version != version_checked %}
-    <p class="muted" style="font-size: 14px">Dawarich is version {{ dawarich_version }}; this app's handling of
-      its tracks was checked with {{ version_checked }}.</p>
-    {% endif %}
     <div class="connection">
       <div>trainlog download
         {% if settings.trainlog_download_configured %}<span class="muted">as {{ settings.trainlog_username }}</span>
@@ -53,45 +60,38 @@
       <p class="connection-result" aria-live="polite"></p>
     </div>
   </div>
+</details>
 
-  <div class="card">
+<details class="fold" {% if not settings.trainlog_download_configured %}open{% endif %}>
+  <summary>Upload a trainlog CSV export</summary>
+  <div>
     <form method="post" action="{{ url_for('upload_csv') }}" enctype="multipart/form-data">
-      <strong>Upload a trainlog CSV export</strong>
-      <p class="muted" style="margin: 4px 0 0">New and changed trips are sent to Dawarich right away.</p>
       <div class="form-row"><input type="file" name="trainlog_csv" accept=".csv,text/csv"></div>
       <div class="form-row">
-        <label><input type="checkbox" name="is_complete_export" value="yes" checked>
-          It's a complete export: remove trips missing from it from Dawarich</label>
+        <label><input type="checkbox" name="is_complete_export" value="yes" checked> It's a complete export</label>
+        {{ tip("tip-complete", "Trips that are missing from a complete export are marked as gone from trainlog. Their points stay in Dawarich until you delete them on the trip's page.") }}
       </div>
       <div class="form-row"><button class="primary" {% if run_is_going %}disabled{% endif %}>Upload</button></div>
     </form>
   </div>
-</div>
+</details>
 
-<h2>Runs</h2>
 {% if runs %}
+<h2>Runs</h2>
 <div class="table-wrapper">
 <table>
-  <tr>
-    <th>Run</th><th>Started</th><th>Trigger</th><th>Outcome</th>
-    <th class="number">Trips sent</th><th class="number">Trips removed</th><th class="number">Phone points deleted</th><th class="number">Problems</th>
-  </tr>
+  <tr><th>Run</th><th class="wide-only">Started by</th><th>Result</th><th>Changes</th></tr>
   {% for run in runs %}
   <tr>
-    <td><a href="{{ url_for('run_details', run_id=run.id) }}">#{{ run.id }}</a></td>
-    <td class="nowrap">{{ run.started_at | local_time }}</td>
-    <td>{{ run.trigger }}</td>
-    <td><span class="badge {{ 'running-outcome' if run.outcome == 'running' else run.outcome }}">{{ run.outcome }}</span></td>
-    <td class="number">{{ run.trips_sent }}</td>
-    <td class="number">{{ run.trips_removed }}</td>
-    <td class="number">{{ run.phone_points_deleted }}</td>
-    <td class="number">{% if run.problem_count %}<a href="{{ url_for('run_details', run_id=run.id) }}">{{ run.problem_count }}</a>{% else %}0{% endif %}</td>
+    <td class="date"><a href="{{ url_for('run_details', run_id=run.id) }}">{{ run.started_at | local_time }}</a></td>
+    <td class="wide-only">{{ run.trigger }}</td>
+    <td>{{ run_badge(run.outcome) }}
+      {% if run.problem_count %}<span class="sub">{{ run.problem_count }} problem{{ "s" if run.problem_count > 1 }}</span>{% endif %}</td>
+    <td>{{ run | changes }}</td>
   </tr>
   {% endfor %}
 </table>
 </div>
-{% else %}
-<p class="muted">No runs yet.</p>
 {% endif %}
 
 <script>

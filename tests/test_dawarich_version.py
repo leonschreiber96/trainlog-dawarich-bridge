@@ -27,7 +27,7 @@ class DawarichVersionTest(unittest.TestCase):
     def test_another_version_is_mentioned_once_and_on_the_overview_page(self):
         self.assertEqual(len(self.run_with_version("1.27.0")), 1)
         self.assertEqual(self.run_with_version("1.27.0"), [])
-        self.assertIn(b"Dawarich is version 1.27.0", self.client.get("/").data)
+        self.assertIn(b"Dawarich is version 1.27.0, not 1.26.1", self.client.get("/").data)
 
     def test_the_checked_version_is_not_mentioned(self):
         self.assertEqual(self.run_with_version(VERSION_CHECKED), [])

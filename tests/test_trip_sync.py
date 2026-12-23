@@ -350,6 +350,19 @@ class PhonePointCleanupTest(unittest.TestCase):
 
         self.assertEqual(dawarich.create_points.call_count, 1)
 
+    def test_a_trip_sent_again_for_its_track_counts_as_sent(self):
+        temporary_settings()
+        dawarich = FakeDawarich(example_day_points())
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+        for point in dawarich.points:
+            point["track_id"] = None if point["tracker_id"] == "trainlog-1234" else 1
+        set_sent_at(days_ago=2)
+
+        log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, dawarich, log)
+
+        self.assertEqual(log.trips_sent, 1)
+
     def test_a_track_repair_dawarich_wont_take_doesnt_stop_the_run(self):
         settings = temporary_settings()
         dawarich = FakeDawarich(example_day_points())
@@ -461,6 +474,7 @@ class PhonePointCleanupTest(unittest.TestCase):
                             and "corrected on this trip in Dawarich is lost" in message for message in messages))
 
         give_trip_points_a_track(dawarich)
+        cut_the_phone_track(dawarich)
         set_sent_at(days_ago=3)
         log = new_run_log()
         update_dawarich(dawarich, settings, log)
@@ -486,6 +500,7 @@ class PhonePointCleanupTest(unittest.TestCase):
         self.assertEqual((log.trips_sent, log.phone_points_deleted), (1, 1))
         self.assertEqual(points_of_tracker(dawarich, "trainlog-1234")[0]["timestamp"], berlin_timestamp("12:16:00"))
         give_trip_points_a_track(dawarich)
+        cut_the_phone_track(dawarich)
         set_sent_at(days_ago=3)
         log = new_run_log()
         update_dawarich(dawarich, settings, log)
@@ -678,6 +693,13 @@ class DeletedPointsTest(unittest.TestCase):
         record_deleted_points_from_backups(self.settings)
 
         self.assertEqual(database.deleted_points("1234"), [])
+
+
+def cut_the_phone_track(dawarich):
+    """As Dawarich does once it builds the trip's track with no phone point during it."""
+    for point in points_of_tracker(dawarich, APP_TRACKER_ID):
+        if point["timestamp"] > berlin_timestamp("12:20:00"):
+            point["track_id"] = 8
 
 
 def set_sent_at(days_ago):

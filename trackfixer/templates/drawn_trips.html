@@ -1,37 +1,25 @@
 {% extends "base.html" %}
+{% from "_macros.html" import tip, trip_badge %}
 {% block title %}Drawn trips · Track fixer{% endblock %}
 {% block content %}
-<div class="card">
-  <p style="margin-top: 0">
-    For journeys that aren't in trainlog, like walks or car rides the phone recorded badly: draw the route on
-    a map, and it's handled like a trainlog trip. Its points go to Dawarich as their own track, and the phone
-    points recorded during it are deleted (with a backup).
-  </p>
+<div class="card status-card">
+  <p>Journeys that aren't in trainlog, drawn on a map.
+    {{ tip("tip-drawn", "For walks, or car rides the phone recorded badly. A drawn trip is handled like a trainlog trip: its points go to Dawarich as their own track, and the phone points recorded during it are deleted (with a backup).") }}</p>
   <a class="button primary" href="{{ url_for('new_drawn_trip') }}">Draw a trip</a>
 </div>
 
-<h2>Drawn trips</h2>
 {% if drawn_trips %}
-<div class="table-wrapper">
+<div class="table-wrapper" style="margin-top: 16px">
 <table>
-  <tr>
-    <th>Start</th><th>Type</th><th>Route</th><th class="number">Length</th><th class="number">Duration</th>
-    <th>Status</th><th class="number">Points</th><th class="number">Phone points deleted</th><th>Notes</th>
-  </tr>
+  <tr><th class="wide-only">Start</th><th>Trip</th><th>Status</th><th class="number">Deleted</th></tr>
   {% for trip in drawn_trips %}
   <tr>
-    <td class="nowrap">{{ trip.start_datetime[:16] }}</td>
-    <td>{{ trip.type }}</td>
-    <td><a href="{{ url_for('edit_drawn_trip', drawn_trip_id=trip.id) }}">{{ trip.origin }} → {{ trip.destination }}</a></td>
-    <td class="number nowrap">{{ "%.1f" | format(trip.kilometers) }} km</td>
-    <td class="number nowrap">{{ trip.minutes }} min</td>
-    <td>
-      {% if trip.status %}<span class="badge {{ trip.status }}">{{ trip_status_labels.get(trip.status, trip.status) }}</span>
-      {% else %}<span class="badge planned">waiting for a run</span>{% endif %}
-    </td>
-    <td class="number">{{ trip.sent_point_count or "" }}</td>
-    <td class="number">{{ trip.phone_points_deleted or "" }}</td>
-    <td class="muted">{{ trip.status_detail }}</td>
+    <td class="date wide-only">{{ trip.start_datetime[:16] }}</td>
+    <td><a href="{{ url_for('edit_drawn_trip', drawn_trip_id=trip.id) }}">{{ trip.origin }} → {{ trip.destination }}</a>
+      <span class="sub"><span class="only-narrow">{{ trip.start_datetime[:16] }} · </span>{{ trip.type }} · {{ "%.1f" | format(trip.kilometers) }} km in {{ trip.minutes }} min{% if trip.status_detail %} · {{ trip.status_detail }}{% endif %}</span></td>
+    <td>{% if trip.status %}{{ trip_badge(trip) }}
+      {% else %}<span class="badge planned" title="Saved; the next run sends it.">waiting for a run</span>{% endif %}</td>
+    <td class="number">{{ deleted_counts.get(trip.uid) or trip.phone_points_deleted or "" }}</td>
   </tr>
   {% endfor %}
 </table>

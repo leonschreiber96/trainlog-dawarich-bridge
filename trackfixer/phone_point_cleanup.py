@@ -250,6 +250,7 @@ def repair_trip_track(trip, route, points_around_trip, keep_departure_minute, da
         except DawarichError as error:
             log_trip_not_sent(describe_stored_trip(trip), trip["uid"], error, log)
             return
+        log.trips_sent += 1
         database.record_trip_resent_for_track(trip["uid"])
         log.info(f"{description} Its points were sent again, so Dawarich builds its track.", trip["uid"])
 
