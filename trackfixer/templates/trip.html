@@ -33,6 +33,17 @@
   </dl>
 </div>
 
+{% if gone_with_points %}
+<div class="card" style="margin-top: 16px">
+  <p style="margin-top: 0">This trip is gone from trainlog, and its points are still in Dawarich. If you deleted it,
+    delete them here; if it comes back unchanged, they stay as they are.</p>
+  <form method="post" action="{{ url_for('delete_trip_points', uid=trip.uid) }}"
+        onsubmit="return confirm('Delete the points of this trip from Dawarich? The phone points deleted because of it stay deleted (they are in the backups).')">
+    <button type="submit">Delete its points</button>
+  </form>
+</div>
+{% endif %}
+
 {% if error %}
 <div class="flash error-message" style="margin-top: 16px">This trip can't be converted: {{ error }}</div>
 {% else %}

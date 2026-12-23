@@ -14,7 +14,7 @@ from .notifications import send_problem_email
 from .phone_point_cleanup import update_dawarich
 from .run_log import RunLog
 from .trainlog import TrainlogError, download_trips_csv, parse_trips_csv
-from .trip_sync import plan_stored_trip, plan_trips
+from .trip_sync import delete_points_of_gone_trip, plan_stored_trip, plan_trips
 
 logger = logging.getLogger("trackfixer")
 
@@ -24,6 +24,7 @@ MANUAL = "manual"
 UPLOAD = "upload"
 DRAWN_TRIP = "drawn trip"  # a drawn trip was saved or deleted: no trainlog download, no health checks
 TRIP_PAGE = "trip page"  # phone points were ignored on a trainlog trip's page: that trip is sent again
+DELETE_TRIP_POINTS = "delete trip points"  # asked for a trip gone from trainlog: nothing else is done
 
 _one_run_at_a_time = threading.Lock()
 
@@ -43,7 +44,7 @@ def start_run_in_background(settings, trigger, uploaded_csv=None, upload_is_comp
 
 
 def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False, trip_uid=None):
-    """trip_uid: for TRIP_PAGE, the trainlog trip to send again."""
+    """trip_uid: for TRIP_PAGE and DELETE_TRIP_POINTS, the trainlog trip concerned."""
     if not _one_run_at_a_time.acquire(blocking=False):
         logger.info("Skipping the %s run: another run is still going", trigger)
         return None
@@ -52,17 +53,21 @@ def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False, t
         log = RunLog(run_id)
         dawarich = DawarichClient(settings.dawarich_url, settings.dawarich_api_key)
         try:
-            planned = []
-            if trigger == TRIP_PAGE:
-                planned += plan_stored_trip(trip_uid, dawarich, log)
-            elif trigger != DRAWN_TRIP:
-                csv_text, is_complete_export = get_trainlog_csv(settings, uploaded_csv, upload_is_complete_export, log)
-                if csv_text is not None:
-                    planned += plan_trips_from_csv(csv_text, is_complete_export, dawarich, log)
-            planned += plan_drawn_trips(dawarich, log)
-            update_dawarich(dawarich, settings, log, planned)
-            if trigger in (NIGHTLY, MANUAL):
-                run_health_checks(dawarich, settings, log)
+            if trigger == DELETE_TRIP_POINTS:
+                delete_points_of_gone_trip(trip_uid, dawarich, log)
+            else:
+                planned = []
+                if trigger == TRIP_PAGE:
+                    planned += plan_stored_trip(trip_uid, dawarich, log)
+                elif trigger != DRAWN_TRIP:
+                    csv_text, is_complete_export = get_trainlog_csv(settings, uploaded_csv, upload_is_complete_export,
+                                                                    log)
+                    if csv_text is not None:
+                        planned += plan_trips_from_csv(csv_text, is_complete_export, dawarich, log)
+                planned += plan_drawn_trips(dawarich, log)
+                update_dawarich(dawarich, settings, log, planned)
+                if trigger in (NIGHTLY, MANUAL):
+                    run_health_checks(dawarich, settings, log)
         except Exception as error:
             logger.exception("Run %s stopped", run_id)
             log.error(f"The run stopped: {error}")

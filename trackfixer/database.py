@@ -12,7 +12,7 @@ IN_DAWARICH = "in_dawarich"  # its points are in Dawarich
 PLANNED = "planned"  # still in the future, will be sent once it's over
 SKIPPED = "skipped"  # not a journey (e.g. a restaurant) or no exact time; see status_detail
 FAILED = "failed"  # couldn't be converted; see status_detail. Retried when the trip changes.
-REMOVED = "removed"  # deleted in trainlog, so its points were removed from Dawarich
+REMOVED = "removed"  # gone from trainlog (its points may still be in Dawarich) or deleted on the Drawn trips page
 
 # How a run ended:
 RUNNING = "running"

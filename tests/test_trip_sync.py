@@ -4,12 +4,14 @@ import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
 
-from trackfixer import database
+from trackfixer import database, runner
 from trackfixer.converter import convert_trip, distance_meters
 from trackfixer.phone_point_cleanup import update_dawarich
 from trackfixer.run_log import RunLog
 from trackfixer.notifications import send_problem_email
-from trackfixer.trip_sync import CONVERTER_VERSION, trip_fingerprint
+from trackfixer.trip_sync import (CONVERTER_VERSION, delete_points_of_gone_trip, is_gone_with_points,
+                                  trip_fingerprint)
+from trackfixer.web import create_app
 
 from . import helpers
 from .helpers import (APP_TRACKER_ID, BERLIN, FakeDawarich, example_bus_trip_row, example_day_points,
@@ -99,17 +101,102 @@ class TripSyncTest(unittest.TestCase):
         self.assertFalse(any("changed in trainlog" in message for message in messages))
         self.assertTrue(any("1 of them didn't change in trainlog" in message for message in messages))
 
-    def test_trip_deleted_in_trainlog_is_removed_from_dawarich(self):
-        sync_trips([example_bus_trip_row(), example_bus_trip_row(uid="99", utc_start_datetime="2026-11-09 11:16:00",
-                                                                 utc_end_datetime="2026-11-09 11:25:00")],
-                   True, self.dawarich, new_run_log())
-        log = new_run_log()
-        sync_trips([example_bus_trip_row(uid="99", utc_start_datetime="2026-11-09 11:16:00",
-                                         utc_end_datetime="2026-11-09 11:25:00")], True, self.dawarich, log)
+    def send_two_trips_then_drop_one(self):
+        """Trip 1234 is sent, then missing from the next export. Returns (its points, the other trip's row)."""
+        other = example_bus_trip_row(uid="99", utc_start_datetime="2026-11-09 11:16:00",
+                                     utc_end_datetime="2026-11-09 11:25:00")
+        sync_trips([example_bus_trip_row(), other], True, self.dawarich, new_run_log())
+        sent = points_of_tracker(self.dawarich, "trainlog-1234")
+        sync_trips([other], True, self.dawarich, new_run_log())
+        return sent, other
 
-        self.assertEqual(log.trips_removed, 1)
+    def test_a_trip_gone_from_trainlog_keeps_its_points_and_is_warned_about_once(self):
+        sent, other = self.send_two_trips_then_drop_one()
+
+        self.assertEqual(points_of_tracker(self.dawarich, "trainlog-1234"), sent)
+        self.assertTrue(is_gone_with_points(database.get_trip("1234")))
+        log = new_run_log()
+        sync_trips([other], True, self.dawarich, log)
+        self.assertEqual(log.problems, [])
+
+    def test_a_trip_back_unchanged_isnt_sent_again(self):
+        sent, other = self.send_two_trips_then_drop_one()
+
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(), other], True, self.dawarich, log)
+
+        self.assertEqual((log.trips_sent, database.get_trip("1234")["status"]), (0, database.IN_DAWARICH))
+        self.assertEqual(points_of_tracker(self.dawarich, "trainlog-1234"), sent)
+
+    def test_a_trip_back_changed_has_its_points_replaced(self):
+        sent, other = self.send_two_trips_then_drop_one()
+
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(arrival_delay="120"), other], True, self.dawarich, log)
+
+        self.assertEqual((log.trips_sent, database.get_trip("1234")["status"]), (1, database.IN_DAWARICH))
+        points = points_of_tracker(self.dawarich, "trainlog-1234")
+        self.assertEqual(points[-1]["timestamp"], sent[-1]["timestamp"] + 120)
+        self.assertEqual(len(points), len(sent))
+
+    def test_the_points_of_a_gone_trip_are_deleted_when_asked(self):
+        sent, _ = self.send_two_trips_then_drop_one()
+        other_points = points_of_tracker(self.dawarich, "trainlog-99")
+        stray = dict(sent[0], id=999, tracker_id=APP_TRACKER_ID)
+        self.dawarich.points.append(stray)
+
+        log = new_run_log()
+        delete_points_of_gone_trip("1234", self.dawarich, log)
+
         self.assertEqual(points_of_tracker(self.dawarich, "trainlog-1234"), [])
-        self.assertEqual(database.get_trip("1234")["status"], database.REMOVED)
+        self.assertEqual(points_of_tracker(self.dawarich, "trainlog-99"), other_points)
+        self.assertIn(stray, self.dawarich.points)
+        self.assertEqual(log.trips_removed, 1)
+        self.assertFalse(is_gone_with_points(database.get_trip("1234")))
+
+    def test_only_a_gone_trips_points_can_be_deleted(self):
+        sync_trips([example_bus_trip_row()], True, self.dawarich, new_run_log())
+        points = list(self.dawarich.points)
+
+        for uid in ("1234", "no-such-trip"):
+            delete_points_of_gone_trip(uid, self.dawarich, new_run_log())
+
+        self.assertEqual(self.dawarich.points, points)
+
+    def test_the_trip_page_offers_deleting_only_for_a_gone_trip_with_points(self):
+        sync_trips([example_bus_trip_row()], True, self.dawarich, new_run_log())
+        client = create_app(helpers.latest_settings).test_client()
+        with unittest.mock.patch("trackfixer.runner.start_run_in_background", return_value=True) as start_run:
+            self.assertNotIn(b"Delete its points", client.get("/trips/1234").data)
+            self.assertEqual(client.post("/trips/1234/delete-points").status_code, 404)
+
+            sync_trips([], True, self.dawarich, new_run_log())
+            self.assertIn(b"Delete its points", client.get("/trips/1234").data)
+            self.assertEqual(client.post("/trips/1234/delete-points").status_code, 302)
+            start_run.assert_called_once_with(helpers.latest_settings, runner.DELETE_TRIP_POINTS, trip_uid="1234")
+
+            # As earlier versions left a removed trip: without points, so nothing to offer.
+            database.record_trip_points_removed("1234")
+            self.assertNotIn(b"Delete its points", client.get("/trips/1234").data)
+            self.assertEqual(client.post("/trips/1234/delete-points").status_code, 404)
+
+    def test_nothing_is_deleted_while_a_run_is_going(self):
+        self.send_two_trips_then_drop_one()
+        client = create_app(helpers.latest_settings).test_client()
+        with unittest.mock.patch("trackfixer.runner.is_running", return_value=True):
+            response = client.post("/trips/1234/delete-points", follow_redirects=True)
+
+        self.assertIn(b"A run is still going", response.data)
+        self.assertTrue(is_gone_with_points(database.get_trip("1234")))
+
+    def test_too_many_trips_missing_at_once_marks_none(self):
+        sync_trips([example_bus_trip_row()], True, self.dawarich, new_run_log())
+        log = new_run_log()
+        with unittest.mock.patch("trackfixer.trip_sync.MAX_TRIPS_REMOVED_PER_RUN", 0):
+            sync_trips([], True, self.dawarich, log)
+
+        self.assertEqual(database.get_trip("1234")["status"], database.IN_DAWARICH)
+        self.assertEqual(len(log.problems), 1)
 
     def test_trips_missing_from_a_partial_upload_are_kept(self):
         sync_trips([example_bus_trip_row()], True, self.dawarich, new_run_log())

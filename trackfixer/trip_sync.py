@@ -81,7 +81,7 @@ class PlannedTrip(NamedTuple):
 
 def plan_trips(rows, is_complete_export, dawarich, log):
     """The new and changed trips of a trainlog export, ready to send. If the CSV holds all trips, also
-    remove trips from Dawarich that were deleted in trainlog."""
+    mark those that are gone from trainlog."""
     trip_uids_in_export = set()
     planned = []
     for row in rows:
@@ -95,7 +95,7 @@ def plan_trips(rows, is_complete_export, dawarich, log):
 
     log.info(f"The trainlog CSV has {len(trip_uids_in_export)} trips; {len(planned)} of them are new or changed.")
     if is_complete_export:
-        remove_trips_deleted_in_trainlog(trip_uids_in_export, dawarich, log)
+        mark_trips_gone_from_trainlog(trip_uids_in_export, log)
     return planned
 
 
@@ -103,7 +103,12 @@ def plan_trip(row, dawarich, log):
     """The trip as a PlannedTrip if it's new or changed, otherwise None."""
     row = with_ignored_phone_fixes(row)
     stored_trip = database.get_trip(row["uid"])
-    if is_up_to_date(stored_trip, trip_fingerprint(row)):
+    fingerprint = trip_fingerprint(row)
+    if is_gone_with_points(stored_trip) and stored_trip["sent_fingerprint"] == fingerprint:
+        database.save_trip(row, fingerprint, database.IN_DAWARICH, "Back in trainlog.")
+        log.info(f"{describe_csv_row(row)} is back in trainlog; its points were still in Dawarich.", row["uid"])
+        return None
+    if is_up_to_date(stored_trip, fingerprint):
         return None
     return plan_sending(row, stored_trip, dawarich, log)
 
@@ -304,25 +309,51 @@ def reason_not_to_send(row):
     return None, ""
 
 
-def remove_trips_deleted_in_trainlog(trip_uids_in_export, dawarich, log):
-    deleted_trips = [trip for trip in database.trainlog_trips_not_removed() if trip["uid"] not in trip_uids_in_export]
-    if not deleted_trips:
+def mark_trips_gone_from_trainlog(trip_uids_in_export, log):
+    """Trips missing from a complete export keep their points in Dawarich: an export can be wrong, and the
+    phone points deleted for a trip don't come back. The trip's page offers to delete them."""
+    gone_trips = [trip for trip in database.trainlog_trips_not_removed() if trip["uid"] not in trip_uids_in_export]
+    if not gone_trips:
         return
-    if len(deleted_trips) > MAX_TRIPS_REMOVED_PER_RUN:
+    if len(gone_trips) > MAX_TRIPS_REMOVED_PER_RUN:
         log.warning(
-            f"{len(deleted_trips)} known trips are missing from the trainlog export. That's more than "
-            f"{MAX_TRIPS_REMOVED_PER_RUN} at once, so none were removed from Dawarich, in case the export "
+            f"{len(gone_trips)} known trips are missing from the trainlog export. That's more than "
+            f"{MAX_TRIPS_REMOVED_PER_RUN} at once, so none were marked as deleted, in case the export "
             "was incomplete. If you really deleted them in trainlog, raise MAX_TRIPS_REMOVED_PER_RUN "
             "in the .env file for one run (then `docker compose up -d`)."
         )
         return
 
-    for trip in deleted_trips:
-        remove_deleted_trip(trip, dawarich, log)
+    for trip in gone_trips:
+        if trip["sent_fingerprint"]:
+            database.set_trip_status(trip["uid"], database.REMOVED,
+                                     "Gone from trainlog. Its points are still in Dawarich.")
+            log.warning(f"{describe_stored_trip(trip)} is gone from trainlog. Its points are still in Dawarich: "
+                        "if you deleted the trip, delete them on the trip's page.", trip["uid"])
+        else:
+            database.set_trip_status(trip["uid"], database.REMOVED, "Deleted in trainlog.")
+            log.info(f"{describe_stored_trip(trip)} was deleted in trainlog.", trip["uid"])
+
+
+def is_gone_with_points(trip):
+    """Gone from trainlog, with its points still in Dawarich."""
+    return trip is not None and trip["status"] == database.REMOVED and bool(trip["sent_fingerprint"])
+
+
+def delete_points_of_gone_trip(uid, dawarich, log):
+    """Asked for on the page of a trip that's gone from trainlog."""
+    trip = database.get_trip(uid)
+    if not is_gone_with_points(trip):
+        log.warning("No points were deleted: the trip isn't gone from trainlog, or has none in Dawarich.", uid)
+        return
+    remove_trip_points(trip, dawarich)
+    database.set_trip_status(uid, database.REMOVED, "Gone from trainlog. You deleted its points from Dawarich.")
+    log.trips_removed += 1
+    log.info(f"The points of {describe_stored_trip(trip)} were deleted from Dawarich.", uid)
 
 
 def remove_deleted_trip(trip, dawarich, log):
-    """Remove a trip that was deleted in trainlog (or on the Drawn trips page) from Dawarich."""
+    """Remove a trip that was deleted on the Drawn trips page from Dawarich."""
     if trip["sent_fingerprint"]:
         remove_trip_points(trip, dawarich)
     where = where_trip_is_kept(trip["uid"])

@@ -17,7 +17,7 @@ from .drawn_trips import (DRAWN_TRIP_TYPES, drawn_trips_for_list, form_values_fo
 from .phone_anchors import assess_phone_fixes, explain_phone_fixes, fixes_from_points
 from .phone_points import DRAWN_TRIP_UID_PREFIX, is_drawn_trip, is_trip_point, tracker_id_for_trip
 from .scheduler import next_nightly_run
-from .trip_sync import with_ignored_phone_fixes
+from .trip_sync import is_gone_with_points, with_ignored_phone_fixes
 
 TRIP_STATUS_LABELS = {
     database.IN_DAWARICH: "in Dawarich",
@@ -144,7 +144,19 @@ def create_app(settings):
             error = None
         except ValueError as problem:
             timing, error = None, str(problem)
-        return render_template("trip.html", trip=trip, timing=timing, error=error)
+        return render_template("trip.html", trip=trip, timing=timing, error=error,
+                               gone_with_points=is_gone_with_points(trip))
+
+    @app.post("/trips/<uid>/delete-points")
+    def delete_trip_points(uid):
+        """Delete from Dawarich the points of a trip that's gone from trainlog."""
+        if not is_gone_with_points(database.get_trip(uid)):
+            abort(404)
+        if runner.start_run_in_background(settings, runner.DELETE_TRIP_POINTS, trip_uid=uid):
+            flash("Its points are being deleted from Dawarich; see the run on the Overview page.")
+        else:
+            flash("A run is still going; try again when it's done.")
+        return redirect(url_for("trip_details", uid=uid))
 
     @app.post("/trips/<uid>/phone-points/<int:timestamp>")
     def ignore_phone_point(uid, timestamp):
