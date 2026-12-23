@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS trips (
     sent_at TEXT,
     resent_for_track_at TEXT,         -- when its points were sent again because Dawarich made no proper track
     phone_points_deleted INTEGER NOT NULL DEFAULT 0,
+    mode_chosen TEXT,                 -- the transport mode you chose in Dawarich, see transport_modes.py
+    mode_set TEXT,                    -- the one its track had when this app last set it
     first_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -125,6 +127,9 @@ def add_columns_added_later(connection):
         connection.execute("ALTER TABLE trips ADD COLUMN resent_for_track_at TEXT")
     if "sent_anchors" not in trip_columns:
         connection.execute("ALTER TABLE trips ADD COLUMN sent_anchors TEXT")
+    if "mode_chosen" not in trip_columns:
+        connection.execute("ALTER TABLE trips ADD COLUMN mode_chosen TEXT")
+        connection.execute("ALTER TABLE trips ADD COLUMN mode_set TEXT")
     phone_fix_columns = {column["name"] for column in connection.execute("PRAGMA table_info(phone_fixes)")}
     if "ignored" not in phone_fix_columns:
         connection.execute("ALTER TABLE phone_fixes ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
@@ -156,7 +161,7 @@ def get_trip(uid):
 
 def save_trip(row, fingerprint, status, status_detail=""):
     """Insert or update a trip's CSV data and status. What's recorded about its points
-    in Dawarich (the sent_* columns) is left as it is."""
+    in Dawarich (the sent_* columns) is left as it is. A new type drops the mode you chose: trainlog is newer."""
     now = now_iso()
     with connect() as connection:
         connection.execute(
@@ -166,6 +171,7 @@ def save_trip(row, fingerprint, status, status_detail=""):
             VALUES (:uid, :trip_type, :origin, :destination, :start_datetime, :csv_row, :fingerprint,
                     :status, :status_detail, :now, :now)
             ON CONFLICT (uid) DO UPDATE SET
+                mode_chosen = CASE WHEN trip_type IS :trip_type THEN mode_chosen END,
                 trip_type = :trip_type, origin = :origin, destination = :destination,
                 start_datetime = :start_datetime, csv_row = :csv_row, fingerprint = :fingerprint,
                 status = :status, status_detail = :status_detail, updated_at = :now
@@ -218,6 +224,24 @@ def sent_exact_anchors(trip):
     return json.loads(trip["sent_anchors"]) if trip["sent_anchors"] else []
 
 
+def record_trip_mode_chosen(uid, mode):
+    with connect() as connection:
+        connection.execute("UPDATE trips SET mode_chosen = ? WHERE uid = ?", (mode, uid))
+
+
+def record_trip_mode_set(uid, mode):
+    with connect() as connection:
+        connection.execute("UPDATE trips SET mode_set = ? WHERE uid = ?", (mode, uid))
+
+
+def trips_with_points():
+    """Trips whose points are in Dawarich, also those gone from trainlog. The newest first."""
+    with connect() as connection:
+        return connection.execute(
+            "SELECT * FROM trips WHERE sent_fingerprint IS NOT NULL ORDER BY sent_start_timestamp DESC"
+        ).fetchall()
+
+
 def record_trip_resent_for_track(uid):
     with connect() as connection:
         connection.execute("UPDATE trips SET resent_for_track_at = ? WHERE uid = ?", (now_iso(), uid))
@@ -228,7 +252,8 @@ def record_trip_points_removed(uid):
         connection.execute(
             """
             UPDATE trips SET sent_fingerprint = NULL, sent_start_timestamp = NULL, sent_end_timestamp = NULL,
-                             sent_point_count = NULL, sent_anchors = NULL, sent_at = NULL
+                             sent_point_count = NULL, sent_anchors = NULL, sent_at = NULL,
+                             mode_set = NULL
             WHERE uid = ?
             """,
             (uid,),

@@ -73,6 +73,15 @@ class DawarichClient:
             batch = locations[batch_start : batch_start + POINTS_PER_CREATE_REQUEST]
             self._call("POST", "/api/v1/points", body={"locations": batch})
 
+    def track_segments(self, track_id):
+        """{"segments": the parts of a track with their transport modes, "enabled_modes": [...]}.
+        Dawarich 1.26 or newer."""
+        return self._call("GET", f"/api/v1/tracks/{track_id}/segments")[0]
+
+    def set_segment_mode(self, track_id, segment_id, mode):
+        """Like correcting the mode in Dawarich's UI: it then counts as corrected by you."""
+        self._call("PATCH", f"/api/v1/tracks/{track_id}/segments/{segment_id}", body={"transportation_mode": mode})
+
     def delete_points(self, point_ids):
         """Delete points by id. Dawarich then recalculates the tracks they belonged to."""
         for batch_start in range(0, len(point_ids), POINTS_PER_DELETE_REQUEST):

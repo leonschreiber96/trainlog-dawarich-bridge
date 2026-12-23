@@ -15,10 +15,11 @@ import json
 import time
 from typing import NamedTuple
 
-from . import database, phone_anchors
+from . import database, phone_anchors, transport_modes
 from .config import tuning_number
 from .converter import (CHECKPOINT_INTERVAL_SECONDS, SIMPLIFY_TOLERANCE_METERS, convert_trip, fastest_section_kmh,
                         parse_utc_timestamp, trip_time_range)
+from .dawarich import DawarichError
 from .phone_points import (OLD_TRAINLOG_IMPORT_TRACKER_ID, TIME_BUFFER_SECONDS, is_drawn_trip,
                            phone_points_during_trip, tracker_id_for_trip, trip_time_looks_wrong)
 
@@ -132,8 +133,8 @@ def plan_sending(row, stored_trip, dawarich, log, because=None):
 
     status, reason = reason_not_to_send(row)
     if status:
-        if sent_before:
-            remove_trip_points(sent_before, dawarich)
+        if sent_before and not remove_points_unless_refused(sent_before, dawarich, log):
+            return None
         database.save_trip(row, trip_fingerprint(row), status, reason)
         return None
 
@@ -148,8 +149,8 @@ def plan_sending(row, stored_trip, dawarich, log, because=None):
         route, converter_warnings = route_of_trip(row, exact_anchors)
         fastest_kmh = fastest_section_kmh(row, exact_anchors)
     except ValueError as error:
-        if sent_before:
-            remove_trip_points(sent_before, dawarich)
+        if sent_before and not remove_points_unless_refused(sent_before, dawarich, log):
+            return None
         database.save_trip(row, trip_fingerprint(row), database.FAILED, str(error))
         log.warning(f"Couldn't convert {describe_csv_row(row)}: {error}", uid)
         return None
@@ -354,8 +355,8 @@ def delete_points_of_gone_trip(uid, dawarich, log):
 
 def remove_deleted_trip(trip, dawarich, log):
     """Remove a trip that was deleted on the Drawn trips page from Dawarich."""
-    if trip["sent_fingerprint"]:
-        remove_trip_points(trip, dawarich)
+    if trip["sent_fingerprint"] and not remove_points_unless_refused(trip, dawarich, log):
+        return
     where = where_trip_is_kept(trip["uid"])
     database.set_trip_status(trip["uid"], database.REMOVED, f"Deleted {where}.")
     log.trips_removed += 1
@@ -363,11 +364,27 @@ def remove_deleted_trip(trip, dawarich, log):
 
 
 def remove_trip_points(trip, dawarich):
-    """Delete the points this app sent for a trip."""
+    """Delete the points this app sent for a trip, after noting the transport mode you chose for it."""
     tracker_id = tracker_id_for_trip(trip["uid"])
-    points = dawarich.get_points(trip["sent_start_timestamp"], trip["sent_end_timestamp"])
-    dawarich.delete_points([point["id"] for point in points if point.get("tracker_id") == tracker_id])
+    points = [point for point in dawarich.get_points(trip["sent_start_timestamp"], trip["sent_end_timestamp"])
+              if point.get("tracker_id") == tracker_id]
+    transport_modes.remember_mode(trip, points, dawarich)
+    dawarich.delete_points([point["id"] for point in points])
     database.record_trip_points_removed(trip["uid"])
+
+
+def remove_points_unless_refused(trip, dawarich, log):
+    """remove_trip_points, for a trip that isn't sent again. False if Dawarich failed on it: the trip
+    then stays as it is for the next run, and the others go on."""
+    try:
+        remove_trip_points(trip, dawarich)
+    except DawarichError as error:
+        if error.status_code is None:  # no answer at all: the run stops
+            raise
+        log.error(f"Couldn't remove the points of {describe_stored_trip(trip)}: {error}. It's tried again in "
+                  "the next run.", trip["uid"])
+        return False
+    return True
 
 
 def route_of_trip(row, exact_anchors=()):

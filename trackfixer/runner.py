@@ -13,6 +13,7 @@ from .health_checks import check_phone_tracker_ids, check_shortcut_heartbeat
 from .notifications import send_problem_email
 from .phone_point_cleanup import update_dawarich
 from .run_log import RunLog
+from .transport_modes import keep_trip_modes
 from .trainlog import TrainlogError, download_trips_csv, parse_trips_csv
 from .trip_sync import delete_points_of_gone_trip, plan_stored_trip, plan_trips
 
@@ -66,6 +67,8 @@ def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False, t
                         planned += plan_trips_from_csv(csv_text, is_complete_export, dawarich, log)
                 planned += plan_drawn_trips(dawarich, log)
                 update_dawarich(dawarich, settings, log, planned)
+                if trigger in (NIGHTLY, MANUAL, UPLOAD):  # the quick runs leave it to the next of these
+                    keep_trip_modes(dawarich, log)
                 if trigger in (NIGHTLY, MANUAL):
                     run_health_checks(dawarich, settings, log)
         except Exception as error:
