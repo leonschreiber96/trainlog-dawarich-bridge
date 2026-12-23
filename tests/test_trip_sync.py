@@ -470,8 +470,7 @@ class PhonePointCleanupTest(unittest.TestCase):
         self.assertEqual(points_of_tracker(dawarich, "trainlog-1234")[0]["timestamp"], berlin_timestamp("12:16:31"))
         self.assertEqual(len(points_of_tracker(dawarich, APP_TRACKER_ID)), 3)
         messages = [event["message"] for event in database.run_events(log.run_id)]
-        self.assertTrue(any("straight across" in message and "Elm Street" in message
-                            and "corrected on this trip in Dawarich is lost" in message for message in messages))
+        self.assertTrue(any("straight across" in message and "Elm Street" in message for message in messages))
 
         give_trip_points_a_track(dawarich)
         cut_the_phone_track(dawarich)

@@ -40,7 +40,7 @@ def fix_shortcut_tracker_ids(dawarich, settings, app_tracker_id, since, apply):
     elif total:
         print(f"Done: {total} points now have the tracker id {app_tracker_id}. In Dawarich, press "
               "'Recalculate tracks & stats' so the tracks of those days are rebuilt with them. That deletes "
-              "the manual transport mode corrections of the years it rebuilds.")
+              "the manual transport mode corrections of the years it rebuilds (trips get theirs back with the next run).")
     else:
         print("Nothing to fix.")
 

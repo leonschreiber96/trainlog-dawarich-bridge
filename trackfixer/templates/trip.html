@@ -16,6 +16,8 @@
     <p>{{ trip.start_datetime[:16] if trip.start_datetime else "" }} · {{ trip.trip_type }} {{ trip_badge(trip) }}
       {% if trip.sent_at %}<span class="muted">sent {{ trip.sent_at | local_time }}</span>{% endif %}</p>
     {% if trip.status_detail %}<p class="muted">{{ trip.status_detail }}</p>{% endif %}
+    {% if mode and trip.sent_fingerprint %}<p>Transport mode: <strong>{{ mode }}</strong>, {{ "chosen by you in Dawarich" if mode_chosen else "from its type in trainlog" }}
+      {{ tip("tip-mode", "The nightly run, Run now and an upload set it in Dawarich, so a trip just sent has it after the next of these. To change it, correct the mode in Dawarich: your choice is then kept for this trip, also when it's sent again or you recalculate all tracks. Right before recalculating, press Run now, so your latest corrections are noted.") }}</p>{% endif %}
   </div>
   {% if drawn_trip_id %}<a class="button" href="{{ url_for('edit_drawn_trip', drawn_trip_id=drawn_trip_id) }}">Edit drawing</a>{% endif %}
 </div>
@@ -94,7 +96,7 @@
     <td class="detail nowrap">{{ point.timed_time | clock_time }}</td>
     <td>{% if point.is_fix and can_choose %}
       <form method="post" action="{{ url_for('ignore_phone_point', uid=trip.uid, timestamp=point.timestamp) }}"
-            onsubmit="return confirm('Send this trip to Dawarich again with this change? A transport mode you corrected on it there is lost.')">
+            onsubmit="return confirm('Send this trip to Dawarich again with this change? Its transport mode is set again by the next nightly run, or Run now.')">
         <input type="hidden" name="ignored" value="{{ 'no' if point.status == 'ignored' else 'yes' }}">
         <button type="submit" class="nowrap">{{ "Use again" if point.status == "ignored" else "Leave out" }}</button>
       </form>{% endif %}</td>

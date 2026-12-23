@@ -16,6 +16,7 @@ from .drawn_trips import (DRAWN_TRIP_TYPES, drawn_trips_for_list, form_values_fo
 from .phone_points import DRAWN_TRIP_UID_PREFIX, is_drawn_trip, is_trip_point, tracker_id_for_trip
 from .scheduler import next_nightly_run
 from .trip_page import preview_of_saving, trip_points
+from .transport_modes import mode_of
 from .trip_sync import is_gone_with_points, with_ignored_phone_fixes
 
 TRIP_STATUS_LABELS = {
@@ -173,7 +174,9 @@ def create_app(settings):
         if drawn_trip is not None:  # as drawn now, with the points left out since it was last sent
             row = dict(json.loads(drawn_trip["csv_row"]), uid=uid)
         timing, error, points, summary = trip_points(trip, with_ignored_phone_fixes(row))
+        mode, mode_chosen = mode_of(trip)
         return render_template("trip.html", trip=trip, timing=timing, error=error, points=points, summary=summary,
+                               mode=mode, mode_chosen=mode_chosen,
                                drawn_trip_id=drawn_trip_id if drawn_trip is not None else None,
                                gone_with_points=is_gone_with_points(trip) and not is_drawn_trip(uid),
                                can_choose=trip["status"] != database.REMOVED,

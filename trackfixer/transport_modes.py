@@ -37,6 +37,13 @@ MODE_BY_TRIP_TYPE = {
 NOT_A_CHOICE = {"stationary", "unknown"}
 
 
+def mode_of(trip):
+    """(Dawarich's mode a trip gets, or None; whether you chose it)."""
+    if trip["mode_chosen"]:
+        return trip["mode_chosen"], True
+    return MODE_BY_TRIP_TYPE.get(trip["trip_type"]), False
+
+
 def keep_trip_modes(dawarich, log):
     """At the end of a full run: note your corrections, and set each trip's mode on the tracks that lack it."""
     from .trip_sync import describe_stored_trip  # trip_sync imports this module

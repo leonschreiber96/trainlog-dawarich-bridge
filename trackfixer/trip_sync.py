@@ -411,7 +411,7 @@ def trip_fingerprint(row, fixes=None):
         relevant["ignored_phone_fixes"] = row["ignored_phone_fixes"]
     if is_drawn_trip(row["uid"]):
         # Only for drawn trips, so changing these sends them again without touching trainlog trips
-        # (that would rebuild their tracks and lose their manual mode corrections).
+        # (that would delete and rebuild all their tracks).
         relevant["simplify_tolerance_meters"] = DRAWN_TRIP_SIMPLIFY_TOLERANCE_METERS
         relevant["checkpoint_interval_seconds"] = CHECKPOINT_INTERVAL_SECONDS
         if fixes:

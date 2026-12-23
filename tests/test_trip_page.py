@@ -104,6 +104,13 @@ class TripPageTest(unittest.TestCase):
                                                   "accuracy": 5}, database.now_iso()) for second in range(400)])
         self.assertIn("400 phone points deleted", self.page())
 
+    def test_shows_the_transport_mode_and_whose_choice_it_is(self):
+        self.send_the_bus_trip()
+        self.assertIn("<strong>bus</strong>, from its type in trainlog", self.page())
+
+        database.record_trip_mode_chosen("1234", "train")
+        self.assertIn("<strong>train</strong>, chosen by you in Dawarich", self.page())
+
     def test_a_trip_that_cant_be_converted_still_lists_its_points(self):
         self.send_the_bus_trip()
         broken = dict(example_bus_trip_row(), path="")

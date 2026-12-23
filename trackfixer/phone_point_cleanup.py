@@ -32,7 +32,7 @@ DAWARICH_REALTIME_WINDOW_SECONDS = 6 * 60 * 60
 
 # Accurate phone points that reach Dawarich after their trip was sent (the phone was offline) still
 # time it (see phone_anchors.py), for this long after sending. The trip is sent again then, which
-# loses a transport mode corrected in Dawarich meanwhile, so not days later.
+# replaces its track, so not days later.
 LATE_PHONE_FIXES_HOURS = tuning_number("PHONE_ANCHOR_LATE_POINTS_HOURS", 48)
 
 
@@ -149,7 +149,7 @@ def recheck_sent_trips(dawarich, log, skip):
             planned = plan_sending(
                 with_ignored_phone_fixes(row), trip, dawarich, log,
                 because="Dawarich ran the phone's track straight across it, because of the phone point kept at the "
-                        "departure stop (a transport mode corrected on this trip in Dawarich is lost)",
+                        "departure stop",
             )
             if planned and resolves(planned, kept):
                 recheck.to_send.append(planned)
@@ -230,7 +230,8 @@ def repair_trip_track(trip, route, points_around_trip, keep_departure_minute, da
     """If Dawarich made no proper track from a trip, send its points again, once.
 
     "Recalculate tracks & stats" in Dawarich would fix it too, but it deletes and rebuilds
-    all tracks of a year, and with them every manual transport mode correction."""
+    all tracks of a year, and with them every manual transport mode correction (trips get theirs
+    back, see transport_modes.py; tracks only the phone recorded don't)."""
     if not sent_long_enough_ago(trip):
         return
     problem = trip_track_problem(describe_stored_trip(trip), trip["uid"], route, points_around_trip,
@@ -242,7 +243,8 @@ def repair_trip_track(trip, route, points_around_trip, keep_departure_minute, da
         log.warning(description, trip["uid"])
     elif trip["resent_for_track_at"]:
         log.warning(f"{description} Sending its points again didn't help. \"Recalculate tracks & stats\" in "
-                    "Dawarich fixes it, but also deletes the manual transport mode corrections of that year.",
+                    "Dawarich fixes it, but also deletes the transport mode corrections of that year on tracks only "
+                    "your phone recorded (trips get theirs back with the next run).",
                     trip["uid"])
     elif time.time() - route[-1]["timestamp"] >= DAWARICH_REALTIME_WINDOW_SECONDS:
         try:
