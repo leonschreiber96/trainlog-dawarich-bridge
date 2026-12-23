@@ -217,10 +217,11 @@ def record_trip_points_removed(uid):
 
 
 def add_phone_points_deleted(uid, count):
+    """False if the trip isn't stored (yet), so nothing was counted."""
     with connect() as connection:
-        connection.execute(
+        return connection.execute(
             "UPDATE trips SET phone_points_deleted = phone_points_deleted + ? WHERE uid = ?", (count, uid)
-        )
+        ).rowcount > 0
 
 
 def trainlog_trips_not_removed():

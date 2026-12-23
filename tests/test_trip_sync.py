@@ -1,3 +1,4 @@
+import dataclasses
 import math
 import unittest
 import unittest.mock
@@ -5,13 +6,14 @@ from datetime import datetime, timedelta, timezone
 
 from trackfixer import database
 from trackfixer.converter import convert_trip, distance_meters
-from trackfixer.phone_point_cleanup import remove_phone_points_during_trips
+from trackfixer.phone_point_cleanup import update_dawarich
 from trackfixer.run_log import RunLog
 from trackfixer.notifications import send_problem_email
-from trackfixer.trip_sync import CONVERTER_VERSION, sync_stored_trip, sync_trips, trip_fingerprint
+from trackfixer.trip_sync import CONVERTER_VERSION, trip_fingerprint
 
 from .helpers import (APP_TRACKER_ID, BERLIN, FakeDawarich, example_bus_trip_row, example_day_points,
-                      meters_to_latitude_longitude, position_along_bus_route, temporary_settings)
+                      meters_to_latitude_longitude, position_along_bus_route, sync_stored_trip, sync_trips,
+                      temporary_settings)
 
 
 def new_run_log():
@@ -132,10 +134,8 @@ class PhonePointCleanupTest(unittest.TestCase):
     def test_deletes_the_phone_points_of_the_bus_ride_and_backs_them_up(self):
         settings = temporary_settings()
         dawarich = FakeDawarich(example_day_points())
-        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
-
         log = new_run_log()
-        remove_phone_points_during_trips(dawarich, settings, log)
+        sync_trips([example_bus_trip_row()], True, dawarich, log)
 
         # The points waiting at the stop and getting off at the other are kept.
         self.assertEqual(log.phone_points_deleted, 6)
@@ -151,7 +151,7 @@ class PhonePointCleanupTest(unittest.TestCase):
         self.assertIn("old trainlog imports", log.problems[0][1])
 
         second_log = new_run_log()
-        remove_phone_points_during_trips(dawarich, settings, second_log)
+        update_dawarich(dawarich, settings, second_log)
         self.assertEqual(second_log.phone_points_deleted, 0)
 
     def test_a_trip_that_started_after_your_wait_spares_no_point_at_the_stop(self):
@@ -166,28 +166,101 @@ class PhonePointCleanupTest(unittest.TestCase):
         set_sent_at(days_ago=3)
         dawarich.points.append(late)
 
-        remove_phone_points_during_trips(dawarich, settings, new_run_log())
+        update_dawarich(dawarich, settings, new_run_log())
 
         self.assertNotIn(900, [point["id"] for point in dawarich.points])
 
-    def test_deletes_nothing_above_the_safety_limit(self):
-        settings = temporary_settings(max_phone_points_deleted_per_run=5)
+    def test_above_the_safety_limit_nothing_is_deleted_and_the_trip_waits(self):
+        temporary_settings(max_phone_points_deleted_per_run=5)
+        dawarich = FakeDawarich(example_day_points())
+        log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, dawarich, log)
+
+        # Sent over these phone points, Dawarich would never cut the phone's track there.
+        self.assertEqual(log.phone_points_deleted, 0)
+        self.assertEqual(dawarich.points, example_day_points())
+        self.assertEqual(log.trips_sent, 0)
+        self.assertTrue(log.has_errors)
+        self.assertIn("1 trip(s) they were recorded during weren't sent",
+                      " ".join(message for _, message, _ in log.problems))
+        # Nothing is kept of it, so the next run plans it just the same.
+        self.assertIsNone(database.get_trip("1234"))
+        self.assertEqual(database.phone_fixes("1234"), [])
+
+        temporary_settings()
+        log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, dawarich, log)
+        self.assertEqual((log.trips_sent, log.phone_points_deleted), (1, 6))
+
+    def test_a_changed_trip_keeps_its_old_points_while_the_limit_holds_it_back(self):
+        settings = temporary_settings()
         dawarich = FakeDawarich(example_day_points())
         sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+        sent = points_of_tracker(dawarich, "trainlog-1234")
+        stored = dict(database.get_trip("1234"))
+
+        # Now it ran half an hour later: phone points at the canteen would have to go.
+        later = example_bus_trip_row(departure_delay="1800", arrival_delay="1800")
+        log = new_run_log()
+        sync_trips([later], True, dawarich, log,
+                   settings=dataclasses.replace(settings, max_phone_points_deleted_per_run=0))
+
+        self.assertEqual(log.trips_sent, 0)
+        self.assertEqual(points_of_tracker(dawarich, "trainlog-1234"), sent)
+        self.assertEqual(dict(database.get_trip("1234")), stored)
+
+    def test_phone_points_are_deleted_before_the_trip_is_sent(self):
+        temporary_settings()
+        dawarich = FakeDawarich(example_day_points())
+        calls = []
+        for name in ("delete_points", "create_points"):
+            method = getattr(dawarich, name)
+            setattr(dawarich, name, lambda *args, name=name, method=method: (calls.append(name), method(*args)))
+
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+
+        self.assertEqual(calls, ["delete_points", "create_points"])
+
+    def test_a_point_at_the_stop_too_late_to_start_after_is_deleted_before_sending(self):
+        # 1.8 km in one minute, by trainlog: the ride can't start at :58 (see phone_anchors.can_start_after).
+        temporary_settings()
+        dawarich = FakeDawarich(app_points_on_the_bus([("12:16:58", 0.01)]))
+        sync_trips([example_bus_trip_row(utc_end_datetime="2026-11-10 11:17:00")], True, dawarich, new_run_log())
+
+        self.assertEqual(points_of_tracker(dawarich, APP_TRACKER_ID), [])
+
+    def test_a_point_without_accuracy_at_the_stop_is_deleted_before_sending(self):
+        # It can't move the trip's start (the Shortcut's position may be old), so it has to go.
+        temporary_settings()
+        points = app_points_on_the_bus([("12:16:30", 0.01)])
+        points[0]["accuracy"] = None
+        dawarich = FakeDawarich(points)
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+
+        self.assertEqual(points_of_tracker(dawarich, APP_TRACKER_ID), [])
+        self.assertEqual(points_of_tracker(dawarich, "trainlog-1234")[0]["timestamp"], berlin_timestamp("12:16:00"))
+
+    def test_a_spared_point_at_the_stop_doesnt_send_a_trip_again(self):
+        # As a trip sent by an earlier version has it: a point at the stop inside its first minute, and a
+        # phone track that was cut around it all the same.
+        settings = temporary_settings()
+        dawarich = FakeDawarich()
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+        sent = points_of_tracker(dawarich, "trainlog-1234")
+        dawarich.points += app_points_on_the_bus([("12:16:30", 0.01)])
 
         log = new_run_log()
-        remove_phone_points_during_trips(dawarich, settings, log)
+        update_dawarich(dawarich, settings, log)
 
-        self.assertEqual(log.phone_points_deleted, 0)
-        expected_route, _ = convert_trip(example_bus_trip_row())
-        self.assertEqual(len(dawarich.points), len(example_day_points()) + len(expected_route))
-        self.assertTrue(log.has_errors)
+        self.assertEqual(points_of_tracker(dawarich, "trainlog-1234"), sent)
+        self.assertEqual(len(points_of_tracker(dawarich, APP_TRACKER_ID)), 1)
+        self.assertEqual(database.phone_fixes("1234"), [])
 
     def test_sends_a_trip_dawarich_made_no_track_from_again_once_then_warns(self):
         settings = temporary_settings()
         dawarich = FakeDawarich(example_day_points())
         sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
-        remove_phone_points_during_trips(dawarich, settings, new_run_log())
+        update_dawarich(dawarich, settings, new_run_log())
         for point in dawarich.points:
             point["track_id"] = None if point["tracker_id"] == "trainlog-1234" else 1
 
@@ -203,14 +276,14 @@ class PhonePointCleanupTest(unittest.TestCase):
         # Right after sending, Dawarich is still building tracks.
         ids_as_sent = trip_point_ids()
         just_sent_log = new_run_log()
-        remove_phone_points_during_trips(dawarich, settings, just_sent_log)
+        update_dawarich(dawarich, settings, just_sent_log)
         self.assertEqual(trip_point_ids(), ids_as_sent)
         self.assertEqual(track_warnings(just_sent_log), [])
 
         # Later, the trip still has no track: its points are sent again.
         an_hour_passes()
         resending_log = new_run_log()
-        remove_phone_points_during_trips(dawarich, settings, resending_log)
+        update_dawarich(dawarich, settings, resending_log)
         self.assertNotEqual(trip_point_ids(), ids_as_sent)
         self.assertEqual(len(trip_point_ids()), len(ids_as_sent))
         self.assertIsNotNone(database.get_trip("1234")["resent_for_track_at"])
@@ -220,7 +293,7 @@ class PhonePointCleanupTest(unittest.TestCase):
         an_hour_passes()
         resent_ids = trip_point_ids()
         warning_log = new_run_log()
-        remove_phone_points_during_trips(dawarich, settings, warning_log)
+        update_dawarich(dawarich, settings, warning_log)
         self.assertEqual(trip_point_ids(), resent_ids)
         self.assertEqual(len(track_warnings(warning_log)), 1)
         self.assertIn("Sending its points again didn't help", track_warnings(warning_log)[0])
@@ -292,11 +365,9 @@ class PhoneAnchorSyncTest(unittest.TestCase):
 
     def test_the_timing_survives_deleting_the_phone_points(self):
         dawarich = FakeDawarich(app_points_on_the_bus(BUS_STOOD_STILL))
-        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
-        cleanup_log = new_run_log()
-        remove_phone_points_during_trips(dawarich, self.settings, cleanup_log)
-        self.assertEqual(cleanup_log.phone_points_deleted, len(BUS_STOOD_STILL))
-        self.assertEqual(cleanup_log.trips_sent, 0)
+        first_log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, dawarich, first_log)
+        self.assertEqual(first_log.phone_points_deleted, len(BUS_STOOD_STILL))
 
         log = new_run_log()
         sync_trips([example_bus_trip_row(type="tram")], True, dawarich, log)
@@ -326,7 +397,7 @@ class PhoneAnchorSyncTest(unittest.TestCase):
         dawarich.points += app_points_on_the_bus(BUS_STOOD_STILL)
 
         log = new_run_log()
-        remove_phone_points_during_trips(dawarich, self.settings, log)
+        update_dawarich(dawarich, self.settings, log)
 
         self.assertEqual(log.trips_sent, 1)
         self.assert_bus_stood_still(dawarich)
@@ -343,7 +414,7 @@ class PhoneAnchorSyncTest(unittest.TestCase):
         point_ids = [point["id"] for point in self.trip_points(dawarich)]
         dawarich.points += app_points_on_the_bus(BUS_WENT_STEADILY)
 
-        remove_phone_points_during_trips(dawarich, self.settings, new_run_log())
+        update_dawarich(dawarich, self.settings, new_run_log())
         log = new_run_log()
         sync_trips([example_bus_trip_row()], True, dawarich, log)
 
@@ -362,7 +433,7 @@ class PhoneAnchorSyncTest(unittest.TestCase):
         with unittest.mock.patch("trackfixer.phone_point_cleanup.datetime") as fake_datetime:
             fake_datetime.now.return_value = datetime(2026, 11, 14, 12, 0, tzinfo=BERLIN)
             fake_datetime.fromisoformat = datetime.fromisoformat
-            remove_phone_points_during_trips(dawarich, self.settings, new_run_log())
+            update_dawarich(dawarich, self.settings, new_run_log())
 
         self.assertEqual([point["id"] for point in self.trip_points(dawarich)], point_ids)
         self.assertEqual(database.phone_fixes("1234"), [])

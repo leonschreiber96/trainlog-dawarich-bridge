@@ -1,5 +1,6 @@
-"""One run: get trainlog's trips, sync them and the drawn trips to Dawarich, delete duplicate
-phone points, check tracking health, and email about any problems. Only one run at a time."""
+"""One run: get trainlog's trips, plan what to send of them and of the drawn trips, delete the duplicate
+phone points and send (in that order), check tracking health, and email about any problems. Only one run
+at a time."""
 
 import logging
 import threading
@@ -7,13 +8,13 @@ import time
 
 from . import database
 from .dawarich import DawarichClient
-from .drawn_trips import sync_drawn_trips
+from .drawn_trips import plan_drawn_trips
 from .health_checks import check_phone_tracker_ids, check_shortcut_heartbeat
 from .notifications import send_problem_email
-from .phone_point_cleanup import remove_phone_points_during_trips
+from .phone_point_cleanup import update_dawarich
 from .run_log import RunLog
 from .trainlog import TrainlogError, download_trips_csv, parse_trips_csv
-from .trip_sync import sync_stored_trip, sync_trips
+from .trip_sync import plan_stored_trip, plan_trips
 
 logger = logging.getLogger("trackfixer")
 
@@ -51,14 +52,15 @@ def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False, t
         log = RunLog(run_id)
         dawarich = DawarichClient(settings.dawarich_url, settings.dawarich_api_key)
         try:
+            planned = []
             if trigger == TRIP_PAGE:
-                sync_stored_trip(trip_uid, dawarich, log)
+                planned += plan_stored_trip(trip_uid, dawarich, log)
             elif trigger != DRAWN_TRIP:
                 csv_text, is_complete_export = get_trainlog_csv(settings, uploaded_csv, upload_is_complete_export, log)
                 if csv_text is not None:
-                    sync_trips_from_csv(csv_text, is_complete_export, dawarich, log)
-            sync_drawn_trips(dawarich, log)
-            remove_phone_points_during_trips(dawarich, settings, log)
+                    planned += plan_trips_from_csv(csv_text, is_complete_export, dawarich, log)
+            planned += plan_drawn_trips(dawarich, log)
+            update_dawarich(dawarich, settings, log, planned)
             if trigger in (NIGHTLY, MANUAL):
                 run_health_checks(dawarich, settings, log)
         except Exception as error:
@@ -92,13 +94,13 @@ def get_trainlog_csv(settings, uploaded_csv, upload_is_complete_export, log):
     return csv_text, True
 
 
-def sync_trips_from_csv(csv_text, is_complete_export, dawarich, log):
+def plan_trips_from_csv(csv_text, is_complete_export, dawarich, log):
     try:
         rows = parse_trips_csv(csv_text)
     except TrainlogError as error:
         log.error(str(error))
-        return
-    sync_trips(rows, is_complete_export, dawarich, log)
+        return []
+    return plan_trips(rows, is_complete_export, dawarich, log)
 
 
 def run_health_checks(dawarich, settings, log):

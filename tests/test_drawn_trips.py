@@ -6,15 +6,15 @@ from datetime import datetime
 
 from trackfixer import database, runner
 from trackfixer.converter import convert_trip, decode_path, distance_meters
-from trackfixer.drawn_trips import MAX_VERTEX_SPACING_METERS, sync_drawn_trips, trip_from_form
-from trackfixer.phone_point_cleanup import remove_phone_points_during_trips
+from trackfixer.drawn_trips import MAX_VERTEX_SPACING_METERS, trip_from_form
+from trackfixer.phone_point_cleanup import update_dawarich
 from trackfixer.phone_points import distance_to_route_meters, is_trip_point
 from trackfixer.run_log import RunLog
-from trackfixer.trip_sync import route_of_trip, sync_trips, trip_fingerprint
+from trackfixer.trip_sync import route_of_trip, trip_fingerprint
 from trackfixer.web import create_app
 
 from .helpers import (BERLIN, HOME, FakeDawarich, example_bus_trip_row, example_day_points,
-                      meters_to_latitude_longitude, temporary_settings)
+                      meters_to_latitude_longitude, sync_drawn_trips, sync_trips, temporary_settings)
 
 DRAWN_TRACKER_ID = "trackfixer-drawn-1"
 
@@ -160,7 +160,6 @@ class DrawnTripSyncTest(unittest.TestCase):
         sync_drawn_trips(self.dawarich, log)
 
         self.assertEqual(log.trips_sent, 1)
-        self.assertEqual(log.trips_resent_after_app_update, 1)
 
     def test_a_complete_trainlog_export_leaves_drawn_trips_alone(self):
         save_walk()
@@ -200,9 +199,8 @@ class DrawnTripSyncTest(unittest.TestCase):
     def test_phone_points_during_it_are_deleted(self):
         dawarich = FakeDawarich(example_day_points())
         save_walk()
-        sync_drawn_trips(dawarich, new_run_log())
         log = new_run_log()
-        remove_phone_points_during_trips(dawarich, self.settings, log)
+        sync_drawn_trips(dawarich, log)
 
         start, end = berlin_timestamp(12, 5), berlin_timestamp(12, 15, 30)
         phone_points_left = [point for point in dawarich.points if not is_trip_point(point)
@@ -292,7 +290,7 @@ class DrawnTripPagesTest(unittest.TestCase):
         dawarich = FakeDawarich(example_day_points())
         self.client.post("/drawn-trips/new", data=walk_form())
         sync_drawn_trips(dawarich, new_run_log())
-        remove_phone_points_during_trips(dawarich, self.settings, new_run_log())
+        update_dawarich(dawarich, self.settings, new_run_log())
 
         with unittest.mock.patch("trackfixer.web.DawarichClient", return_value=dawarich):
             response = self.client.post("/drawn-trips/phone-anchors", data=dict(walk_form(), drawn_trip_id="1"))

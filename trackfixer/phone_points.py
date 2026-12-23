@@ -14,6 +14,8 @@ import math
 from .config import tuning_number
 
 TRAINLOG_TRACKER_PREFIX = "trainlog-"
+# Points of trips imported before this app existed. They duplicate the trips this app sends.
+OLD_TRAINLOG_IMPORT_TRACKER_ID = "trainlog-csv"
 
 # Trips drawn on a map in this app (see drawn_trips.py) have uids like "drawn-3" and tracker ids
 # like "trackfixer-drawn-3". trainlog's uids are numbers, so they never clash.

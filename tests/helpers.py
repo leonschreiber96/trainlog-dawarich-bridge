@@ -5,6 +5,9 @@ from pathlib import Path
 
 from trackfixer import database
 from trackfixer.config import Settings
+from trackfixer.drawn_trips import plan_drawn_trips
+from trackfixer.phone_point_cleanup import update_dawarich
+from trackfixer.trip_sync import plan_stored_trip, plan_trips
 from trackfixer.converter import encode_path  # noqa: F401 (tests import it from here)
 
 # --- A made-up example day ----------------------------------------------------------
@@ -167,6 +170,23 @@ class FakeDawarich:
         return {point.get("tracker_id") for point in self.points}
 
 
+latest_settings = None  # the last made by temporary_settings, whose database is in use
+
+
+def sync_trips(rows, is_complete_export, dawarich, log, settings=None):
+    """The trips of a trainlog export, as a run does it: plan, delete phone points, send."""
+    planned = plan_trips(rows, is_complete_export, dawarich, log)
+    update_dawarich(dawarich, settings or latest_settings, log, planned)
+
+
+def sync_stored_trip(uid, dawarich, log):
+    update_dawarich(dawarich, latest_settings, log, plan_stored_trip(uid, dawarich, log))
+
+
+def sync_drawn_trips(dawarich, log):
+    update_dawarich(dawarich, latest_settings, log, plan_drawn_trips(dawarich, log))
+
+
 def temporary_settings(**changes):
     """Settings with a fresh, empty data directory and database."""
     data_directory = Path(tempfile.mkdtemp())
@@ -179,6 +199,7 @@ def temporary_settings(**changes):
         email_from="", email_to="", app_url="",
     )
     values.update(changes)
-    settings = Settings(**values)
-    database.init_database(settings.database_file)
-    return settings
+    global latest_settings
+    latest_settings = Settings(**values)
+    database.init_database(latest_settings.database_file)
+    return latest_settings
