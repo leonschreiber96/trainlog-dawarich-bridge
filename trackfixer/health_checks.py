@@ -95,20 +95,26 @@ def trip_track_problem(trip_name, trip_uid, route, points_around_trip, keep_depa
                 "Dawarich, so the trip wasn't shown as a track, and the phone's track may have run in a "
                 "straight line across it.", True)
 
+    if phone_points_during_trip(route, points_around_trip, keep_departure_minute):
+        return None  # phone points during the trip are deleted first; judged in a later run
+    if phone_track_runs_across(route, points_around_trip):
+        return (f"The phone's track ran in a straight line across {trip_name}: Dawarich didn't cut it where "
+                "the trip is.", True)
+    return None
+
+
+def phone_track_runs_across(route, points_around_trip):
+    """Does one track of the phone go on from the trip into what came after it? Then Dawarich didn't cut it
+    there. False if it can't be told."""
     trip_end = route[-1]["timestamp"]
     phone_points = sorted((point for point in points_around_trip
                            if not is_trip_point(point) and not point.get("anomaly")),
                           key=lambda point: point["timestamp"])
-    if phone_points_during_trip(route, phone_points, keep_departure_minute):
-        return None  # phone points during the trip are deleted first; judged in a later run
     # Points kept at the departure station can be inside the trip's departure minute.
     before = [point for point in phone_points if point["timestamp"] <= trip_end]
     after = [point for point in phone_points if point["timestamp"] > trip_end]
-    if before and after and before[-1].get("track_id") is not None \
-            and before[-1].get("track_id") == after[0].get("track_id"):
-        return (f"The phone's track ran in a straight line across {trip_name}: Dawarich didn't cut it where "
-                "the trip is.", True)
-    return None
+    return bool(before and after and before[-1].get("track_id") is not None
+                and before[-1].get("track_id") == after[0].get("track_id"))
 
 
 def untracked_points_outside_stops(trip_points):

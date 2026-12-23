@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from . import database
 from .config import tuning_number
-from .health_checks import TRACK_GAP_SECONDS, trip_track_problem
+from .health_checks import TRACK_GAP_SECONDS, phone_track_runs_across, trip_track_problem
 from .phone_anchors import starts_after_a_wait
 from .phone_points import (OLD_TRAINLOG_IMPORT_TRACKER_ID, is_drawn_trip, phone_points_during_trip,
                            trip_time_looks_wrong)
@@ -95,7 +95,7 @@ class Recheck(NamedTuple):
     """What there is to do about the trips sent before."""
     phone_points: dict  # trip uid -> phone points to delete
     late_fixes: dict  # trip uid -> (row, new phone fixes that don't change how it's timed)
-    to_send: list  # PlannedTrips timed differently now
+    to_send: list  # PlannedTrips to send again
     trips_with_old_imports: list  # uids
 
 
@@ -124,6 +124,17 @@ def recheck_sent_trips(dawarich, log, skip):
             warn_time_looks_wrong(describe_stored_trip(trip), trip["uid"], log)
             continue
 
+        kept = kept_points_in_trip(route, points_around_trip) if keep_departure_minute else []
+        if kept and sent_long_enough_ago(trip) and phone_track_runs_across(route, points_around_trip):
+            planned = plan_sending(
+                with_ignored_phone_fixes(row), trip, dawarich, log,
+                because="Dawarich ran the phone's track straight across it, because of the phone point kept at the "
+                        "departure stop (a transport mode corrected on this trip in Dawarich is lost)",
+            )
+            if planned and resolves(planned, kept):
+                recheck.to_send.append(planned)
+                continue
+
         if sent_recently(trip):
             fixes, new_fixes = with_fixes_from(row, found)
             if new_fixes and exact_anchors_for(row, fixes)[0] != sent_anchors:
@@ -143,6 +154,20 @@ def recheck_sent_trips(dawarich, log, skip):
         else:
             repair_trip_track(trip, route, points_around_trip, keep_departure_minute, dawarich, log)
     return recheck
+
+
+def kept_points_in_trip(route, points_around_trip):
+    """Phone points at the departure stop inside the trip's time that are spared from deletion. Dawarich
+    can't cut the phone's track there while they are."""
+    spared = {point["id"] for point in phone_points_during_trip(route, points_around_trip, keep_departure_minute=True)}
+    return [point for point in phone_points_during_trip(route, points_around_trip) if point["id"] not in spared]
+
+
+def resolves(planned, kept_points):
+    """Would sending this leave none of these points inside the trip: each deleted, or before its new start?
+    If not, sending it again wouldn't help, and would happen every run."""
+    deleted = {point["id"] for point in planned.phone_points}
+    return all(point["id"] in deleted or point["timestamp"] < planned.route[0]["timestamp"] for point in kept_points)
 
 
 def sent_recently(trip):
