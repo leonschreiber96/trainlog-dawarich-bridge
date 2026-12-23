@@ -87,15 +87,13 @@ Which points become anchors, each time the trip is converted:
 
 The points are taken right before a trip is sent, while they're still in Dawarich. Points that reach
 Dawarich later (the phone was offline) are added by the next runs, for 48 hours after sending. If they
-change the anchors, the trip is sent again, which loses a transport mode corrected in Dawarich
-meanwhile; so not later than that. A trip's notes say how many points time it. Planes get no anchors.
+change the anchors, the trip is sent again, which replaces its track; so not later than that. A trip's notes say how many points time it. Planes get no anchors.
 
 Each trip's page (Trips → a trip, drawn ones too) lists the phone points deleted for it, with their
 time, accuracy, what each did for the trip's times and how far off the trip it is, on a map and in a
 table, next to the points Dawarich still has around the trip. A phone point can still be wrong, e.g.
 underground, where the phone guesses its place from cell towers and Wi-Fi: "Leave out" takes it out of
-the timing and sends the trip to Dawarich again right away (which loses a transport mode corrected on it
-there), "Use again" undoes that. When a trip is sent and goes faster somewhere than its kind of trip can
+the timing and sends the trip to Dawarich again right away, "Use again" undoes that. When a trip is sent and goes faster somewhere than its kind of trip can
 (the same top speeds as above), the run warns about it, so the problem email says which trip to look at,
 with a link to its page if `APP_URL` is set.
 
@@ -127,22 +125,33 @@ Every night (and on "Run now", a CSV upload, or saving a drawn trip):
    Dawarich imports are used, so nothing is left behind when a trip is replaced. Each point carries the
    trip's mode of transport (`MOTION_HINTS_BY_TRIP_TYPE`): walk, cycle and car trips (and runs, which
    only drawn trips have) are set for sure; for bus, train, tram, metro, ferry and flights Dawarich only
-   accepts a hint and may still detect something else. Wrong modes can be corrected in Dawarich's UI.
-   Dawarich keeps those corrections when it re-classifies a track, but not on "Recalculate tracks &
-   stats": that deletes and rebuilds all tracks of a year, corrections included.
+   accepts a hint and may still detect something else. Step 4 puts that right.
    For trips sent or taken in the last 30 days, the same deletion happens again in every run, for points
    that reached Dawarich late (accurate ones are kept to time their trip first). Once such a trip was sent
    over an hour ago, the run also checks that Dawarich made a track from it and cut the phone's track
    where it is. If not, the trip's points are sent again once, when they're over 6 hours old (then
    Dawarich builds tracks from them in a backfill, like for any late points, without touching other
    tracks). If that doesn't help either, the run warns. "Recalculate tracks & stats" in Dawarich fixes it
-   too, but costs the year's manual mode corrections.
+   too, but costs the year's mode corrections on tracks only your phone recorded.
    (Trips sent by earlier versions start at the first second of their departure minute and keep the
    points at the departure stop from that minute. Where such a point left the phone's track running
    straight across the trip, the trip is sent again, now starting after it.)
-4. **Health checks** (`health_checks.py`) on the last 24 hours: app and Shortcut points use the
+4. **Set the trips' transport modes** (`transport_modes.py`; in the nightly run, "Run now" and uploads).
+   Each trip's track in Dawarich gets the mode of its type in trainlog, also where Dawarich detected
+   another. Trams, metros and funiculars become "train", as Dawarich has no closer mode; aerialways,
+   scooters, ski and "other" trips keep what it detects. Needs Dawarich 1.26 or newer. A trip just sent
+   has no track yet, so it gets its mode in the next of these runs.
+   **To choose another mode, correct it in Dawarich** as usual. That choice is kept for the trip and set
+   again after the trip is re-sent and after "Recalculate tracks & stats"; the trip's page says which mode
+   it has and why. Resetting a trip's mode to automatic is overwritten: pick a mode instead. Press "Run now"
+   before you recalculate, so your latest corrections are noted.
+   One mode per trip: correcting one part changes the whole trip in the next run. Only if you correct parts
+   to different modes do they stay, and after a re-send or recalculation the trip gets the one that covered
+   the most time. A new trip type in trainlog replaces your choice. Tracks only your phone recorded (not in
+   trainlog or drawn) are left alone, so recalculating loses their corrections.
+5. **Health checks** (`health_checks.py`) on the last 24 hours: app and Shortcut points use the
    same tracker id, and the Shortcut didn't go silent for more than an hour.
-5. **Email** if anything above produced a warning or error.
+6. **Email** if anything above produced a warning or error.
 
 ## Setup (Docker Compose)
 
@@ -184,7 +193,7 @@ two points at the same time and place), then deletes the original. Originals are
 docker compose exec dawarich-track-fixer python -m trackfixer fix-shortcut-tracker-ids \
   --tracker-id <the app's tracker id> --since 2025-01-01            # dry run: shows counts per month
 # ...same command with --apply to do it, then "Recalculate tracks & stats" in Dawarich
-# (that deletes the manual transport mode corrections of the years it rebuilds)
+# (that deletes the mode corrections of the years it rebuilds; trips get theirs back with the next run)
 ```
 
 ### Timing old trips with their phone points (once)
@@ -192,7 +201,7 @@ docker compose exec dawarich-track-fixer python -m trackfixer fix-shortcut-track
 Phone points the phone reports as inaccurate only time trips since they're kept for that (see "Timing
 trips with the phone's points"). For older trips, they were deleted from Dawarich and are only in
 `deleted-points/`. This keeps those recorded during each trip as its phone fixes, so the next run converts
-the trip and sends it again (which loses its transport mode corrections in Dawarich). Running it again is
+the trip and sends it again (its transport mode is set again by the run after that). Running it again is
 harmless.
 
 ```sh

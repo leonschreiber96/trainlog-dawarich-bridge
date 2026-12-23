@@ -63,8 +63,10 @@ Flask, SQLite and server-rendered pages; no build step.
 - What it does, why, and the problems solved so far: `Claude outputs/spec-dawarich-track-fixer.md`.
 - Tests: `python3 -m unittest discover -s tests -t .` (needs `requirements.txt` installed).
 - Timing changes: compare all trips with `scripts/compare_timing.py` (the user runs it on their data).
-- Never cost the user manual transport mode corrections: don't bump `CONVERTER_VERSION` or
-  `PHONE_ANCHOR_VERSION` (both send trips again) unless that's the point of the change.
+- Never cost the user manual transport mode corrections. Those on trips are kept (`transport_modes.py`,
+  read before a trip's points are deleted); those on phone-only tracks aren't, so nothing may rebuild them.
+  Still don't bump `CONVERTER_VERSION` or `PHONE_ANCHOR_VERSION` (both send trips again) unless that's the
+  point of the change.
 - How Dawarich builds tracks changes between versions. Check rules that depend on it against the
   source and a running instance of the version concerned before designing on them. `VERSION_CHECKED` in
   `trackfixer/dawarich.py` is the version they were last checked with.

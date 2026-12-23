@@ -29,6 +29,7 @@ The tool runs as a small service on a homelab (Docker), with a web UI on the VPN
 - Bulk delete runs in a single transaction. If background jobs touch any of those points meanwhile, the whole request fails, so deletes go in small batches with retries.
 - Mode of transport can be passed per point: set for sure (walk, cycle, car, run) or only as a hint that Dawarich weighs against speed (train, tram, metro, bus, ferry, flight).
 - Older Dawarich versions don't say which track a point belongs to. Checks that need it must skip quietly.
+- From 1.26.0 a track's transport modes can be read and set through the API (`/api/v1/tracks/:id/segments`). A mode set that way counts as corrected by the user.
 
 ### ⚠ Dawarich's track generation has changed several times while this tool existed
 
@@ -43,10 +44,10 @@ Several of the problems below may come from a Dawarich update that changed how t
 - Each trip becomes timed points along its route and is sent through Dawarich's points API, **one tracker id per trip**. A shared tracker id merged back-to-back trips into one track.
 - **No Dawarich imports**: a trip whose route or times change gets its points deleted and sent again, so nothing is left behind.
 - Each trip has a fingerprint of the fields that affect its points. Changing something else, such as a note, sends nothing.
-- When the conversion or timing logic changes, all affected trips have to be sent again on purpose (a version number), because resending loses mode corrections.
+- When the conversion or timing logic changes, all affected trips have to be sent again on purpose (a version number), because resending replaces their tracks.
 - Not sent: places (restaurants, POIs, accommodation), trips without exact times, future trips. Future trips are sent once they're over.
 - Trips deleted in trainlog are marked as such in the tool and the user is notified. but the points are not deleted from Dawarich, since it might have been a download error or trainlog might have a bug or something. The trip's page offers to delete them.
-- Each trip carries its mode of transport.
+- Each trip carries its mode of transport (see 3.8).
 
 ### 3.2 Removing the phone's duplicate of each ride
 - Phone points recorded during a trip only add a second, worse track of the same ride, so they get deleted. That covers points inside the trip's time, plus points a few minutes before or after that lie on the route (trainlog times are minute-precise, and rides run late).
@@ -73,7 +74,7 @@ trainlog knows the departure, the arrival and some stop times, all to the minute
   - only points that actually change something (more than about a minute off), so a ride that went as planned stays exactly as before
   - a realtime stop time beats a contradicting phone point; a phone point beats a scheduled stop time
   - flights are never timed with phone points
-- Phone points that arrive late still count for a limited time after sending (~48 h), because resending later loses mode corrections.
+- Phone points that arrive late still count for a limited time after sending (~48 h), because resending later replaces the trip's track.
 - A speed limit (relative to the trip's average moving speed) applies to every section except between two phone anchors, whose times are known to the second.
 - After sending, a trip that's faster somewhere than its mode can go triggers a warning.
 
@@ -95,10 +96,15 @@ trainlog knows the departure, the arrival and some stop times, all to the minute
 - The Shortcut hasn't gone silent for more than ~1 h.
 - Points from the old pre-tool trainlog import still exist (they duplicate the trips).
 
-### 3.8 Email
+### 3.8 Transport modes of trips
+- Every full run sets each trip's track to the mode of its trainlog type. A mode the user chose in Dawarich counts instead, is stored per trip, and is set again after a re-send or after recalculating all tracks. It's read before the tool deletes a trip's points.
+- Trips only: tracks that only the phone recorded aren't covered (the user can live without it).
+- A correction made right before a recalculation is lost unless a run happens in between.
+
+### 3.9 Email
 One email per run if anything produced a warning or error. Each problem names its trip and links to its page.
 
-### 3.9 One-off repairs and developer tools
+### 3.10 One-off repairs and developer tools
 - Give old Shortcut points (sent without a tracker id) the app's tracker id: resend each one a second later (Dawarich refuses duplicates), then delete the original. Dry run by default, backed up, safe to run again.
 - Rebuild the phone points kept for timing old trips from the deletion backups.
 - A script that times **every** trip with two versions of the code and reports how many changed, by how much, and which are too fast. Timing rules were only tested on made-up trips, so a fix for one trip could quietly break others. Its output contains no places or names unless asked for.
@@ -106,7 +112,7 @@ One email per run if anything produced a warning or error. Each problem names it
 ## 4. Design decisions and why
 
 - **The user's Dawarich data is precious.** Every deletion is backed up, capped per run, and skipped when the input looks wrong. Prefer warning over guessing.
-- **Never cost the user their manual mode corrections.** No routine recalculation, and as little resending as possible: only on real changes, a deliberate version bump, a limited late window, or a one-time repair.
+- **Never cost the user their manual mode corrections.** Those on trips are kept per trip (3.8). Still no routine recalculation, which loses the ones on phone-only tracks, and as little resending as possible: only on real changes, a deliberate version bump, a limited late window, or a one-time repair.
 - **One tracker id per trip**, so Dawarich's own partitioning keeps trips separate. Do the work with Dawarich's model, not against it.
 - **trainlog stays the source of truth** for routes and nominal times. Phone points only refine timing within plausible bounds.
 - **A problem the user can't act on shouldn't be reported.** Warnings that kept coming back for harmless reasons (stops Dawarich leaves out of tracks on purpose) were removed. Each warning should say what's wrong and what fixing it costs.
