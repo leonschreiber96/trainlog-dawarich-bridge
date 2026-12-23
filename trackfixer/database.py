@@ -65,6 +65,25 @@ CREATE TABLE IF NOT EXISTS phone_fixes (
     PRIMARY KEY (trip_uid, timestamp)
 );
 
+-- Phone points deleted for a trip, so you can check them on its page. The backups in deleted-points/ have
+-- everything Dawarich had on them.
+CREATE TABLE IF NOT EXISTS deleted_points (
+    trip_uid TEXT NOT NULL,
+    timestamp INTEGER NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    accuracy REAL,
+    tracker_id TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (trip_uid, timestamp, latitude, longitude)
+);
+
+-- Single values the app remembers about itself.
+CREATE TABLE IF NOT EXISTS app_state (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     trigger TEXT NOT NULL,            -- nightly, manual or upload
@@ -427,3 +446,46 @@ def recent_runs(limit=30):
 def run_events(run_id):
     with connect() as connection:
         return connection.execute("SELECT * FROM run_events WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
+
+
+# --- Deleted phone points -----------------------------------------------------------
+
+
+def record_deleted_points(deleted):
+    """deleted: (trip uid, point as Dawarich returns it, when it was deleted). A point already recorded (same
+    trip, time and place) stays as it is."""
+    with connect() as connection:
+        connection.executemany(
+            """
+            INSERT OR IGNORE INTO deleted_points
+                (trip_uid, timestamp, latitude, longitude, accuracy, tracker_id, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [(uid, int(point["timestamp"]), float(point["latitude"]), float(point["longitude"]),
+              point.get("accuracy"), point.get("tracker_id") or "", deleted_at)
+             for uid, point, deleted_at in deleted],
+        )
+
+
+def deleted_points(trip_uid):
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT timestamp, latitude, longitude, accuracy, tracker_id, deleted_at FROM deleted_points "
+            "WHERE trip_uid = ? ORDER BY timestamp",
+            (trip_uid,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+# --- What the app remembers about itself --------------------------------------------
+
+
+def get_state(name):
+    with connect() as connection:
+        row = connection.execute("SELECT value FROM app_state WHERE name = ?", (name,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_state(name, value):
+    with connect() as connection:
+        connection.execute("INSERT OR REPLACE INTO app_state (name, value) VALUES (?, ?)", (name, value))

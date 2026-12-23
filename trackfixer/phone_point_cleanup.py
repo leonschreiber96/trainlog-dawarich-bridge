@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from . import database
 from .config import tuning_number
+from .dawarich import POINTS_PER_DELETE_REQUEST
 from .health_checks import TRACK_GAP_SECONDS, phone_track_runs_across, trip_track_problem
 from .phone_anchors import starts_after_a_wait
 from .phone_points import (OLD_TRAINLOG_IMPORT_TRACKER_ID, is_drawn_trip, phone_points_during_trip,
@@ -196,8 +197,13 @@ def delete_phone_points(points, dawarich, settings, log):
     deleted_per_trip = Counter(uid for uid, _ in points.values())
     log.info(f"Deleting {len(points)} phone points recorded during {len(deleted_per_trip)} trips. "
              f"Backup: {backup_file}")
-    dawarich.delete_points(list(points))
-    log.phone_points_deleted = len(points)
+    point_ids = list(points)
+    for batch_start in range(0, len(point_ids), POINTS_PER_DELETE_REQUEST):
+        batch = point_ids[batch_start : batch_start + POINTS_PER_DELETE_REQUEST]
+        dawarich.delete_points(batch)
+        deleted_at = database.now_iso()
+        database.record_deleted_points([(*points[point_id], deleted_at) for point_id in batch])
+        log.phone_points_deleted += len(batch)
     return deleted_per_trip
 
 

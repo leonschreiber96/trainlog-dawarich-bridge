@@ -1,10 +1,12 @@
 import dataclasses
+import json
 import math
 import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
 
 from trackfixer import database, runner
+from trackfixer.backed_up_phone_fixes import record_deleted_points_from_backups
 from trackfixer.converter import convert_trip, distance_meters
 from trackfixer.phone_point_cleanup import update_dawarich
 from trackfixer.run_log import RunLog
@@ -475,6 +477,105 @@ def give_trip_points_a_track(dawarich):
     """As Dawarich does once it has built the trip's track; without one the app sends the trip again."""
     for point in points_of_tracker(dawarich, "trainlog-1234"):
         point["track_id"] = 100
+
+
+class DeletedPointsTest(unittest.TestCase):
+    def setUp(self):
+        self.settings = temporary_settings()
+        self.dawarich = FakeDawarich(example_day_points())
+
+    def send_the_bus_trip(self):
+        log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, self.dawarich, log)
+        return log
+
+    def test_each_deleted_point_is_recorded_for_its_trip(self):
+        log = self.send_the_bus_trip()
+
+        recorded = database.deleted_points("1234")
+        self.assertEqual(len(recorded), log.phone_points_deleted)
+        self.assertEqual({point["tracker_id"] for point in recorded}, {APP_TRACKER_ID})
+        deleted = next(point for point in example_day_points() if point["timestamp"] == recorded[0]["timestamp"])
+        self.assertEqual((recorded[0]["latitude"], recorded[0]["longitude"], recorded[0]["accuracy"]),
+                         (float(deleted["latitude"]), float(deleted["longitude"]), deleted.get("accuracy")))
+
+        database.record_deleted_points([("1234", deleted, database.now_iso())])
+        self.assertEqual(database.deleted_points("1234"), recorded)
+
+    def test_what_was_deleted_before_a_failed_batch_is_recorded(self):
+        delete_points, batches = self.dawarich.delete_points, []
+
+        def fail_on_the_second_batch(point_ids):
+            batches.append(point_ids)
+            if len(batches) == 2:
+                raise RuntimeError("Dawarich is down")
+            delete_points(point_ids)
+
+        self.dawarich.delete_points = fail_on_the_second_batch
+        with unittest.mock.patch("trackfixer.phone_point_cleanup.POINTS_PER_DELETE_REQUEST", 4):
+            with self.assertRaises(RuntimeError):
+                self.send_the_bus_trip()
+
+        self.assertEqual(len(database.deleted_points("1234")), 4)
+
+    def forget_what_was_recorded(self):
+        with database.connect() as connection:
+            connection.execute("DELETE FROM deleted_points")
+
+    def test_earlier_deletions_are_recorded_from_the_run_backups_once(self):
+        self.send_the_bus_trip()
+        recorded = database.deleted_points("1234")
+        # A backup of the Shortcut tracker id repair holds points that were changed, not deleted.
+        repair = self.settings.deleted_points_directory / "shortcut-points-without-tracker-id_2026-11.json"
+        repair.write_text(json.dumps([dict(example_day_points()[20], timestamp=recorded[0]["timestamp"] + 1)]))
+        (self.settings.deleted_points_directory / "2026-11-10_12-30-00_run-9.json").write_text("half a fi")
+        (self.settings.deleted_points_directory / "2026-11-10_12-40-00_run-10.json").write_text('[{"id": 1}, 2]')
+        odd = [dict(example_day_points()[20], timestamp=None), dict(example_day_points()[20], latitude="north")]
+        (self.settings.deleted_points_directory / "2026-11-10_12-50-00_run-11.json").write_text(json.dumps(odd))
+        self.forget_what_was_recorded()
+        fixes, sent = database.phone_fixes("1234"), list(self.dawarich.points)
+        count = database.get_trip("1234")["phone_points_deleted"]
+
+        record_deleted_points_from_backups(self.settings)
+
+        imported = database.deleted_points("1234")
+        self.assertEqual([(point["timestamp"], point["latitude"]) for point in imported],
+                         [(point["timestamp"], point["latitude"]) for point in recorded])
+        self.assertEqual(database.get_trip("1234")["phone_points_deleted"], count)
+        self.assertEqual(database.phone_fixes("1234"), fixes)
+        log = self.send_the_bus_trip()
+        self.assertEqual((log.trips_sent, log.phone_points_deleted), (0, 0))
+        self.assertEqual(self.dawarich.points, sent)
+
+        self.forget_what_was_recorded()
+        record_deleted_points_from_backups(self.settings)
+        self.assertEqual(database.deleted_points("1234"), [])
+
+    def test_a_failing_import_doesnt_stop_the_app_and_is_tried_again(self):
+        self.send_the_bus_trip()
+        recorded = database.deleted_points("1234")
+        self.forget_what_was_recorded()
+        with unittest.mock.patch("trackfixer.backed_up_phone_fixes.trips_of_deleted_points",
+                                 side_effect=RuntimeError("something odd")):
+            with self.assertLogs("trackfixer", "ERROR"):
+                record_deleted_points_from_backups(self.settings)
+
+        record_deleted_points_from_backups(self.settings)
+        self.assertEqual(len(database.deleted_points("1234")), len(recorded))
+
+    def test_points_at_the_stop_in_the_departure_minute_arent_taken_as_deleted(self):
+        # An earlier version moved them, keeping the original in the run's backup.
+        self.send_the_bus_trip()
+        self.forget_what_was_recorded()
+        moved = app_points_on_the_bus([("12:16:50", 0.01)])
+        self.settings.deleted_points_directory.mkdir(parents=True, exist_ok=True)
+        (self.settings.deleted_points_directory / "2026-11-10_13-00-00_run-7.json").write_text(json.dumps(moved))
+        for backup_file in self.settings.deleted_points_directory.glob("*_run-1.json"):
+            backup_file.unlink()
+
+        record_deleted_points_from_backups(self.settings)
+
+        self.assertEqual(database.deleted_points("1234"), [])
 
 
 def set_sent_at(days_ago):
