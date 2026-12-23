@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from trackfixer import database, runner
 from trackfixer.backed_up_phone_fixes import record_deleted_points_from_backups
 from trackfixer.converter import convert_trip, distance_meters
+from trackfixer.dawarich import DawarichError
 from trackfixer.phone_point_cleanup import update_dawarich
 from trackfixer.run_log import RunLog
 from trackfixer.notifications import send_problem_email
@@ -310,6 +311,107 @@ class PhonePointCleanupTest(unittest.TestCase):
         sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
 
         self.assertEqual(calls, ["delete_points", "create_points"])
+
+    def test_a_trip_dawarich_wont_take_doesnt_keep_the_others_back(self):
+        temporary_settings()
+        other = example_bus_trip_row(uid="99", utc_start_datetime="2026-11-09 11:16:00",
+                                     utc_end_datetime="2026-11-09 11:25:00")
+        dawarich = FakeDawarich(example_day_points())
+        create_points = dawarich.create_points
+
+        def refuse_one_trip(route, tracker_id, motion_hint=None):
+            if tracker_id == "trainlog-1234":
+                raise DawarichError("Dawarich answered with HTTP 422", status_code=422)
+            create_points(route, tracker_id, motion_hint)
+
+        dawarich.create_points = refuse_one_trip
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(), other], True, dawarich, log)
+
+        self.assertEqual(log.trips_sent, 1)
+        self.assertTrue(points_of_tracker(dawarich, "trainlog-99"))
+        self.assertIn("Couldn't send the trip", " ".join(message for _, message, _ in log.problems))
+        # What it was timed with is kept, and the next run sends it.
+        dawarich.create_points = create_points
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(), other], True, dawarich, log)
+        self.assertEqual(log.trips_sent, 1)
+        self.assertEqual(points_of_tracker(dawarich, "trainlog-1234")[0]["timestamp"], berlin_timestamp("12:16:42"))
+
+    def test_the_run_stops_at_once_if_dawarich_cant_be_reached(self):
+        temporary_settings()
+        other = example_bus_trip_row(uid="99", utc_start_datetime="2026-11-09 11:16:00",
+                                     utc_end_datetime="2026-11-09 11:25:00")
+        dawarich = FakeDawarich(example_day_points())
+        dawarich.create_points = unittest.mock.Mock(side_effect=DawarichError("Could not reach Dawarich"))
+
+        with self.assertRaises(DawarichError):
+            sync_trips([example_bus_trip_row(), other], True, dawarich, new_run_log())
+
+        self.assertEqual(dawarich.create_points.call_count, 1)
+
+    def test_a_track_repair_dawarich_wont_take_doesnt_stop_the_run(self):
+        settings = temporary_settings()
+        dawarich = FakeDawarich(example_day_points())
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+        for point in dawarich.points:
+            point["track_id"] = None if point["tracker_id"] == "trainlog-1234" else 1
+        set_sent_at(days_ago=2)
+        create_points = dawarich.create_points
+
+        def refuse_one_trip(route, tracker_id, motion_hint=None):
+            if tracker_id == "trainlog-1234":
+                raise DawarichError("Dawarich answered with HTTP 422", status_code=422)
+            create_points(route, tracker_id, motion_hint)
+
+        dawarich.create_points = refuse_one_trip
+        other = example_bus_trip_row(uid="99", utc_start_datetime="2026-11-09 11:16:00",
+                                     utc_end_datetime="2026-11-09 11:25:00")
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(), other], True, dawarich, log, settings=settings)
+
+        self.assertEqual(log.trips_sent, 1)
+        self.assertIn("Couldn't send the trip 2026-11-10", " ".join(message for _, message, _ in log.problems))
+
+    def test_above_the_limit_a_trip_that_is_still_sent_keeps_its_phone_point(self):
+        # One ride with only a point at the departure stop (nothing to delete), another with points to delete.
+        temporary_settings(max_phone_points_deleted_per_run=0)
+        other = example_bus_trip_row(uid="99", utc_start_datetime="2026-11-10 11:46:00",
+                                     utc_end_datetime="2026-11-10 11:55:00")
+        points = app_points_on_the_bus([("12:16:30", 0.01), ("12:50:00", 0.5)])
+        dawarich = FakeDawarich(points)
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(), other], True, dawarich, log)
+        self.assertEqual(log.trips_sent, 1)
+        self.assertEqual(len(database.phone_fixes("1234")), 1)
+
+        log = new_run_log()
+        sync_trips([example_bus_trip_row(), other], True, dawarich, log)
+        self.assertEqual(log.trips_sent, 0)
+
+    def test_a_stored_trip_that_cant_be_converted_doesnt_stop_the_run(self):
+        temporary_settings()
+        dawarich = FakeDawarich(example_day_points())
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+        broken = dict(example_bus_trip_row(), path="")
+        with database.connect() as connection:
+            connection.execute("UPDATE trips SET csv_row = ?", (json.dumps(broken),))
+
+        other = example_bus_trip_row(uid="99", utc_start_datetime="2026-11-09 11:16:00",
+                                     utc_end_datetime="2026-11-09 11:25:00")
+        log = new_run_log()
+        sync_trips([other], False, dawarich, log)
+
+        self.assertEqual(log.trips_sent, 1)
+        self.assertIn("Couldn't check the trip", " ".join(message for _, message, _ in log.problems))
+
+    def test_the_old_imports_warning_names_a_trip(self):
+        temporary_settings()
+        log = new_run_log()
+        sync_trips([example_bus_trip_row()], True, FakeDawarich(example_day_points()), log)
+
+        self.assertIn("e.g. the trip 2026-11-10 12:16 Elm Street",
+                      " ".join(message for _, message, _ in log.problems))
 
     def test_a_point_at_the_stop_too_late_to_start_after_is_deleted_before_sending(self):
         # 1.8 km in one minute, by trainlog: the ride can't start at :58 (see phone_anchors.can_start_after).

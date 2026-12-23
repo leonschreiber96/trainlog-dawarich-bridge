@@ -9,13 +9,14 @@ from typing import NamedTuple
 
 from . import database
 from .config import tuning_number
-from .dawarich import POINTS_PER_DELETE_REQUEST
+from .dawarich import POINTS_PER_DELETE_REQUEST, DawarichError
 from .health_checks import TRACK_GAP_SECONDS, phone_track_runs_across, trip_track_problem
 from .phone_anchors import starts_after_a_wait
 from .phone_points import (OLD_TRAINLOG_IMPORT_TRACKER_ID, is_drawn_trip, phone_points_during_trip,
                            trip_time_looks_wrong)
-from .trip_sync import (describe_stored_trip, exact_anchors_for, plan_sending, resend_trip, route_of_trip, send_trip,
-                        trip_fingerprint, warn_time_looks_wrong, with_fixes_from, with_ignored_phone_fixes)
+from .trip_sync import (describe_csv_row, describe_stored_trip, exact_anchors_for, plan_sending, resend_trip,
+                        route_of_trip, send_trip, trip_fingerprint, warn_time_looks_wrong, with_fixes_from,
+                        with_ignored_phone_fixes)
 
 # Trips sent to Dawarich, or that took place, within this many days are checked every run.
 # That catches phone points that reach Dawarich late, e.g. after the phone was offline on a train.
@@ -45,13 +46,11 @@ def update_dawarich(dawarich, settings, log, planned=()):
     planned = list(planned)
     recheck = recheck_sent_trips(dawarich, log, skip={trip.row["uid"] for trip in planned})
     planned += recheck.to_send
-    warn_about_old_imports(recheck.trips_with_old_imports
-                           + [trip.row["uid"] for trip in planned if trip.old_imports_nearby], log)
+    with_old_imports = recheck.trips_with_old_imports + [trip.row["uid"] for trip in planned if trip.old_imports_nearby]
 
     points_of_trip = dict(recheck.phone_points)
     points_of_trip.update({trip.row["uid"]: trip.phone_points for trip in planned if trip.phone_points})
     points = {point["id"]: (uid, point) for uid, found in points_of_trip.items() for point in found}
-    not_counted = {}  # trip uid -> points deleted for a new trip, which is only stored once it's sent
 
     if len(points) > settings.max_phone_points_deleted_per_run:
         held_back = [trip for trip in planned if trip.phone_points]
@@ -63,21 +62,37 @@ def update_dawarich(dawarich, settings, log, planned=()):
             + ". If that's expected (e.g. on the first run over your whole history), raise "
             "MAX_PHONE_POINTS_DELETED_PER_RUN for one run."
         )
+        points = {}
     else:
-        # Keep what times the trips before deleting it.
-        for trip in planned:
-            database.add_phone_fixes(trip.row["uid"], trip.new_fixes)
         for uid, (row, new_fixes) in recheck.late_fixes.items():
             database.add_phone_fixes(uid, new_fixes)
             database.record_trip_fingerprint(uid, trip_fingerprint(row))
-        deleted_per_trip = delete_phone_points(points, dawarich, settings, log)
-        not_counted = {uid: count for uid, count in deleted_per_trip.items()
-                       if not database.add_phone_points_deleted(uid, count)}
 
+    # Keep what times the trips before deleting it.
     for trip in planned:
-        send_trip(trip, dawarich, log)
+        database.add_phone_fixes(trip.row["uid"], trip.new_fixes)
+    deleted_per_trip = delete_phone_points(points, dawarich, settings, log)
+    not_counted = {uid: count for uid, count in deleted_per_trip.items()  # new trips aren't stored yet
+                   if not database.add_phone_points_deleted(uid, count)}
+
+    sent = []
+    for trip in planned:
+        try:
+            send_trip(trip, dawarich, log)
+        except DawarichError as error:
+            log_trip_not_sent(describe_csv_row(trip.row), trip.row["uid"], error, log)
+            continue
+        sent.append(trip)
         database.add_phone_points_deleted(trip.row["uid"], not_counted.get(trip.row["uid"], 0))
-    report_sent(planned, log)
+    report_sent(sent, log)
+    warn_about_old_imports(with_old_imports, log)
+
+
+def log_trip_not_sent(trip_name, uid, error, log):
+    """Dawarich refused one trip: the others still go. Without an answer at all, the run stops instead."""
+    if error.status_code is None:
+        raise error
+    log.error(f"Couldn't send {trip_name}: {error}. It's tried again in the next run.", uid)
 
 
 def report_sent(sent, log):
@@ -111,7 +126,11 @@ def recheck_sent_trips(dawarich, log, skip):
             continue
         row = json.loads(trip["csv_row"])
         sent_anchors = database.sent_exact_anchors(trip)
-        route, _ = route_of_trip(row, sent_anchors)
+        try:
+            route, _ = route_of_trip(row, sent_anchors)
+        except ValueError as error:
+            log.warning(f"Couldn't check {describe_stored_trip(trip)}: {error}", trip["uid"])
+            continue
         points_around_trip = dawarich.get_points(
             route[0]["timestamp"] - TRACK_GAP_SECONDS, route[-1]["timestamp"] + TRACK_GAP_SECONDS
         )
@@ -180,7 +199,7 @@ def sent_recently(trip):
 def warn_about_old_imports(trip_uids, log):
     if not trip_uids:
         return
-    example = database.get_trip(trip_uids[0])
+    example = next((trip for trip in map(database.get_trip, trip_uids) if trip), None)
     example_name = f", e.g. {describe_stored_trip(example)}" if example else ""
     log.warning(
         f"Points from old trainlog imports (tracker id {OLD_TRAINLOG_IMPORT_TRACKER_ID}) are still in Dawarich "
@@ -226,7 +245,11 @@ def repair_trip_track(trip, route, points_around_trip, keep_departure_minute, da
                     "Dawarich fixes it, but also deletes the manual transport mode corrections of that year.",
                     trip["uid"])
     elif time.time() - route[-1]["timestamp"] >= DAWARICH_REALTIME_WINDOW_SECONDS:
-        resend_trip(trip, route, dawarich)
+        try:
+            resend_trip(trip, route, dawarich)
+        except DawarichError as error:
+            log_trip_not_sent(describe_stored_trip(trip), trip["uid"], error, log)
+            return
         database.record_trip_resent_for_track(trip["uid"])
         log.info(f"{description} Its points were sent again, so Dawarich builds its track.", trip["uid"])
 

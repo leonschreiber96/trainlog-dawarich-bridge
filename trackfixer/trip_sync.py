@@ -93,7 +93,7 @@ def plan_trips(rows, is_complete_export, dawarich, log):
         planned.append(plan_trip(row, dawarich, log))
     planned = [trip for trip in planned if trip]
 
-    log.info(f"The trainlog CSV has {len(trip_uids_in_export)} trips; {len(planned)} of them are new or changed.")
+    log.info(f"The trainlog CSV has {len(trip_uids_in_export)} trips; {len(planned)} to send.")
     if is_complete_export:
         mark_trips_gone_from_trainlog(trip_uids_in_export, log)
     return planned
