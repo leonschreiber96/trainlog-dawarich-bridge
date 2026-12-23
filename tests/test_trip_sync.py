@@ -1,7 +1,7 @@
 import math
 import unittest
 import unittest.mock
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from trackfixer import database
 from trackfixer.converter import convert_trip, distance_meters
@@ -183,8 +183,10 @@ class PhonePointCleanupTest(unittest.TestCase):
             return [message for _, message, _ in log.problems if "no track" in message]
 
         def an_hour_passes():
+            # Relative to now: only trips of the last RECHECK_DAYS are checked.
+            earlier = datetime.now(timezone.utc) - timedelta(hours=2)
             with database.connect() as connection:
-                connection.execute("UPDATE trips SET sent_at = '2026-11-10T12:00:00+00:00'")
+                connection.execute("UPDATE trips SET sent_at = ?", (earlier.isoformat(timespec="seconds"),))
 
         # Right after sending, Dawarich is still building tracks.
         ids_as_sent = trip_point_ids()
