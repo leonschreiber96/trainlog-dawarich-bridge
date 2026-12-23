@@ -10,7 +10,7 @@ from .config import tuning_number
 from .converter import trip_time_range
 from .health_checks import TRACK_GAP_SECONDS, trip_track_problem
 from .phone_anchors import fixes_from_points
-from .phone_points import phone_points_during_trip, trip_time_looks_wrong
+from .phone_points import phone_points_during_trip, points_waiting_in_departure_minute, trip_time_looks_wrong
 from .trip_sync import (describe_stored_trip, exact_anchors_for, resend_trip, route_of_trip, sync_trip,
                         trip_fingerprint, where_trip_is_kept)
 
@@ -41,6 +41,7 @@ def remove_phone_points_during_trips(dawarich, settings, log):
 
     points_to_delete = {}  # point id -> point
     trip_uid_of_point = {}  # point id -> trip uid
+    points_to_move = {}  # point id -> (point, new timestamp)
     trips_with_old_trainlog_imports = []
 
     for trip in trips:
@@ -52,6 +53,8 @@ def remove_phone_points_during_trips(dawarich, settings, log):
         if any(point.get("tracker_id") == OLD_TRAINLOG_IMPORT_TRACKER_ID for point in points_around_trip):
             trips_with_old_trainlog_imports.append(trip)
 
+        for point, new_timestamp in points_waiting_in_departure_minute(route, points_around_trip):
+            points_to_move[point["id"]] = (point, new_timestamp)
         found = phone_points_during_trip(route, points_around_trip)
         if not found:
             repair_trip_track(trip, route, points_around_trip, dawarich, log)
@@ -77,17 +80,31 @@ def remove_phone_points_during_trips(dawarich, settings, log):
             "sends: delete the old trainlog imports on Dawarich's Imports page."
         )
 
-    if not points_to_delete:
+    for point_id in points_to_delete:
+        points_to_move.pop(point_id, None)  # e.g. at the arrival station of the trip before
+    if not points_to_delete and not points_to_move:
         return
-    if len(points_to_delete) > settings.max_phone_points_deleted_per_run:
+    if len(points_to_delete) + len(points_to_move) > settings.max_phone_points_deleted_per_run:
         log.error(
-            f"{len(points_to_delete)} phone points would be deleted, more than the limit of "
-            f"{settings.max_phone_points_deleted_per_run} per run, so nothing was deleted. If that's expected "
-            "(e.g. on the first run over your whole history), raise MAX_PHONE_POINTS_DELETED_PER_RUN for one run."
+            f"{len(points_to_delete) + len(points_to_move)} phone points would be deleted or moved, more than the "
+            f"limit of {settings.max_phone_points_deleted_per_run} per run, so nothing was changed. If that's "
+            "expected (e.g. on the first run over your whole history), raise MAX_PHONE_POINTS_DELETED_PER_RUN "
+            "for one run."
         )
         return
 
-    backup_file = back_up_points(list(points_to_delete.values()), settings, log.run_id)
+    backup_file = back_up_points(list(points_to_delete.values())
+                                 + [point for point, _ in points_to_move.values()], settings, log.run_id)
+    if points_to_move:
+        log.info(
+            f"Moving {len(points_to_move)} phone points at a departure station, recorded in the departure minute "
+            "after the trip's start, to just before it, so Dawarich cuts the phone's track where the trip is. "
+            f"Backup: {backup_file}"
+        )
+        dawarich.move_points(list(points_to_move.values()))
+    if not points_to_delete:
+        return
+
     deleted_per_trip = Counter(trip_uid_of_point.values())
     log.info(
         f"Deleting {len(points_to_delete)} phone points recorded during {len(deleted_per_trip)} trips. "

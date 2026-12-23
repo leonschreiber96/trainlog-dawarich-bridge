@@ -33,6 +33,9 @@ STATION_RADIUS_METERS = tuning_number("STATION_RADIUS_METERS", 150)
 # trainlog only has the departure's minute, and the trip starts at its first second. The phone mostly
 # records nothing while you wait, and its next point when the ride moves off, in that minute: at the
 # station, it's still where your walk ends, as a point there just after the arrival minute began is.
+# Inside the trip's time, though, Dawarich doesn't cut the phone's track where the trip is: it ran in a
+# straight line to the next phone point after the trip. So such a point is moved to just before the
+# trip starts (points_waiting_in_departure_minute).
 DEPARTURE_MINUTE_SECONDS = 59
 
 # If most phone points recorded during a trip are this far from its route, the trip's
@@ -75,6 +78,18 @@ def phone_points_during_trip(route, points_around_trip):
         elif inside_buffer_time and distance_to_route_meters(point, route) <= MAX_DISTANCE_FROM_ROUTE_METERS:
             found.append(point)
     return found
+
+
+def points_waiting_in_departure_minute(route, points_around_trip):
+    """Phone points kept at the departure station (see at_station) that are inside the trip's time,
+    each with the timestamp it's moved to, oldest first: [(point, new timestamp), ...]. The last of
+    them gets the second before the trip starts, the one before it the second before that..."""
+    trip_start = route[0]["timestamp"]
+    waiting = sorted((point for point in points_around_trip
+                      if not is_trip_point(point) and trip_start <= point["timestamp"] <= trip_start + DEPARTURE_MINUTE_SECONDS
+                      and at_station(point, route)),
+                     key=lambda point: point["timestamp"])
+    return [(point, trip_start - (len(waiting) - index)) for index, point in enumerate(waiting)]
 
 
 def at_station(point, route):

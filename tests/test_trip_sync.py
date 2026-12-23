@@ -139,6 +139,13 @@ class PhonePointCleanupTest(unittest.TestCase):
 
         # The points waiting at the stop and getting off at the other are kept.
         self.assertEqual(log.phone_points_deleted, 6)
+        # The one waiting at the stop in the departure minute, after the trip's first second, is moved to the
+        # second before it, so the walk to the stop ends before the trip starts.
+        trip_start = berlin_timestamp("12:16:00")
+        waiting = [point for point in points_of_tracker(dawarich, APP_TRACKER_ID)
+                   if trip_start - 10 <= point["timestamp"] <= trip_start + 60]
+        self.assertEqual([point["timestamp"] for point in waiting], [trip_start - 1])
+        self.assertEqual(waiting[0]["accuracy"], 15)
         self.assertEqual(database.get_trip("1234")["phone_points_deleted"], 6)
         self.assertEqual(len(list(settings.deleted_points_directory.glob("*.json"))), 1)
         # The old trainlog import of the example day is still there, which is reported.

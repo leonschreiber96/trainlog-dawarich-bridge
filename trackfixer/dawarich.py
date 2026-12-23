@@ -68,6 +68,12 @@ class DawarichClient:
             batch = locations[batch_start : batch_start + POINTS_PER_CREATE_REQUEST]
             self._call("POST", "/api/v1/points", body={"locations": batch})
 
+    def move_points(self, moves):
+        """Give points another timestamp: [(point as from get_points, new timestamp), ...].
+        Dawarich's API can't change a point's time, so a copy is created and the point deleted."""
+        self.create_raw_points([copy_of_point(point, timestamp) for point, timestamp in moves])
+        self.delete_points([point["id"] for point, _ in moves])
+
     def delete_points(self, point_ids):
         """Delete points by id. Dawarich then recalculates the tracks they belonged to."""
         for batch_start in range(0, len(point_ids), POINTS_PER_DELETE_REQUEST):
@@ -106,3 +112,26 @@ class DawarichClient:
                                 status_code=error.code) from error
         except urllib.error.URLError as error:
             raise DawarichError(f"Could not reach Dawarich at {self.url}: {error.reason}") from error
+
+
+def copy_of_point(point, timestamp, tracker_id=None):
+    """A point from get_points as a location for create_raw_points, at another time or tracker id."""
+    def number(key):
+        return float(point[key]) if point.get(key) not in (None, "") else None
+
+    properties = {
+        "timestamp": timestamp,
+        "device_id": point.get("tracker_id") if tracker_id is None else tracker_id,
+        "horizontal_accuracy": number("accuracy"),
+        "vertical_accuracy": number("vertical_accuracy"),
+        "altitude": number("altitude"),
+        "speed": number("velocity"),
+        # Dawarich stores battery_level × 100 as a whole number; + 0.5 avoids 0.29 → 28.99 → 28.
+        "battery_level": (point["battery"] + 0.5) / 100 if point.get("battery") else None,
+        "wifi": point.get("ssid"),
+    }
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [float(point["longitude"]), float(point["latitude"])]},
+        "properties": {key: value for key, value in properties.items() if value is not None},
+    }

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from trackfixer import database
 from trackfixer.config import Settings
+from trackfixer.dawarich import DawarichClient
 from trackfixer.converter import encode_path  # noqa: F401 (tests import it from here)
 
 # --- A made-up example day ----------------------------------------------------------
@@ -158,6 +159,9 @@ class FakeDawarich:
                 self.points.append(point)
                 self.next_id += 1
         self.points.sort(key=lambda point: point["timestamp"])
+
+    def move_points(self, moves):
+        DawarichClient.move_points(self, moves)
 
     def delete_points(self, point_ids):
         point_ids = set(point_ids)

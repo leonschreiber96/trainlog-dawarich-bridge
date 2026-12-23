@@ -133,14 +133,17 @@ class TripTrackCheckTest(unittest.TestCase):
         self.assertTrue(resending_can_fix_it)
 
     def test_walk_ending_at_the_stop_in_the_departure_minute(self):
+        # Such a point is moved to just before the trip first, so it's judged after that.
         last = self.walk_to_the_stop[-1]
         at_the_stop = dict(last, timestamp=self.route[0]["timestamp"] + 30,
                            latitude=self.route[0]["latitude"], longitude=self.route[0]["longitude"])
-        self.assertIsNone(self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points + self.canteen))
-
         canteen_in_the_walk_track = [dict(point, track_id=self.WALK_TRACK) for point in self.canteen]
-        description, _ = self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points
-                                    + canteen_in_the_walk_track)
+        self.assertIsNone(self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points
+                                     + canteen_in_the_walk_track))
+
+        moved = dict(at_the_stop, timestamp=self.route[0]["timestamp"] - 1)
+        self.assertIsNone(self.check(self.walk_to_the_stop + [moved] + self.trip_points + self.canteen))
+        description, _ = self.check(self.walk_to_the_stop + [moved] + self.trip_points + canteen_in_the_walk_track)
         self.assertIn("straight line across the bus ride", description)
 
     def test_nothing_is_judged_without_track_ids(self):
