@@ -16,6 +16,10 @@ POINTS_PER_CREATE_REQUEST = 1_000
 POINTS_PER_DELETE_REQUEST = 500
 PAUSES_BEFORE_RETRYING_SECONDS = (10, 30, 60)
 
+# How Dawarich builds and cuts tracks changes between versions; the rules this app relies on were checked
+# against this one (phone_points.py, phone_point_cleanup.py, health_checks.py).
+VERSION_CHECKED = "1.26.1"
+
 
 class DawarichError(Exception):
     def __init__(self, message, status_code=None):
@@ -27,6 +31,7 @@ class DawarichClient:
     def __init__(self, url, api_key):
         self.url = url
         self.api_key = api_key
+        self.version = None  # Dawarich's, once it has answered
 
     def get_points(self, start_timestamp, end_timestamp):
         """All points in the time range (both ends included), oldest first.
@@ -99,6 +104,7 @@ class DawarichClient:
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
+                self.version = response.headers.get("X-Dawarich-Version") or self.version
                 return json.load(response), response.headers
         except urllib.error.HTTPError as error:
             details = error.read().decode(errors="replace")[:300]

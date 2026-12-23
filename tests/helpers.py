@@ -121,6 +121,8 @@ def example_bus_trip_row(uid="1234", **changes):
 class FakeDawarich:
     """Keeps points in memory and answers like DawarichClient."""
 
+    version = None
+
     def __init__(self, points=()):
         self.points = [dict(point) for point in points]
         self.next_id = max((point["id"] for point in self.points), default=0) + 1

@@ -480,6 +480,9 @@ def deleted_points(trip_uid):
 # --- What the app remembers about itself --------------------------------------------
 
 
+DAWARICH_VERSION = "dawarich version"  # as the latest run found it
+
+
 def get_state(name):
     with connect() as connection:
         row = connection.execute("SELECT value FROM app_state WHERE name = ?", (name,)).fetchone()

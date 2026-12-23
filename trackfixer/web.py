@@ -11,7 +11,7 @@ from flask import Flask, abort, flash, jsonify, redirect, render_template, reque
 
 from . import connection_checks, database, runner
 from .converter import trip_time_range
-from .dawarich import DawarichClient, DawarichError
+from .dawarich import VERSION_CHECKED, DawarichClient, DawarichError
 from .drawn_trips import (DRAWN_TRIP_TYPES, drawn_trips_for_list, form_values_for_editing,
                           stored_values_for_editing, trip_from_form)
 from .phone_anchors import assess_phone_fixes, explain_phone_fixes, fixes_from_points
@@ -87,6 +87,8 @@ def create_app(settings):
             next_run=next_nightly_run(settings.nightly_run_time),
             runs=database.recent_runs(),
             trip_counts=database.trip_counts_by_status(),
+            dawarich_version=database.get_state(database.DAWARICH_VERSION),
+            version_checked=VERSION_CHECKED,
         )
 
     @app.post("/run")

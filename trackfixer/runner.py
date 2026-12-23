@@ -7,7 +7,7 @@ import threading
 import time
 
 from . import database
-from .dawarich import DawarichClient
+from .dawarich import VERSION_CHECKED, DawarichClient
 from .drawn_trips import plan_drawn_trips
 from .health_checks import check_phone_tracker_ids, check_shortcut_heartbeat
 from .notifications import send_problem_email
@@ -72,10 +72,21 @@ def run(settings, trigger, uploaded_csv=None, upload_is_complete_export=False, t
             logger.exception("Run %s stopped", run_id)
             log.error(f"The run stopped: {error}")
 
+        note_dawarich_version(dawarich.version, log)
         finish(settings, log)
         return run_id
     finally:
         _one_run_at_a_time.release()
+
+
+def note_dawarich_version(version, log):
+    """Say once when Dawarich changes to a version the track rules weren't checked with."""
+    if not version or version == database.get_state(database.DAWARICH_VERSION):
+        return
+    database.set_state(database.DAWARICH_VERSION, version)
+    if version != VERSION_CHECKED:
+        log.info(f"Dawarich is now version {version}. How this app expects it to cut the phone's tracks was "
+                 f"checked with {VERSION_CHECKED}: if a track looks wrong, that may be why.")
 
 
 def get_trainlog_csv(settings, uploaded_csv, upload_is_complete_export, log):

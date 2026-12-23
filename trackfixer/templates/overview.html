@@ -32,6 +32,10 @@
       <button type="button" data-test-url="{{ url_for('test_connection', name='dawarich') }}">Test</button>
       <p class="connection-result" aria-live="polite"></p>
     </div>
+    {% if dawarich_version and dawarich_version != version_checked %}
+    <p class="muted" style="font-size: 14px">Dawarich is version {{ dawarich_version }}; this app's handling of
+      its tracks was checked with {{ version_checked }}.</p>
+    {% endif %}
     <div class="connection">
       <div>trainlog download
         {% if settings.trainlog_download_configured %}<span class="muted">as {{ settings.trainlog_username }}</span>
