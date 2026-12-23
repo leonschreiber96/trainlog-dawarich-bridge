@@ -6,7 +6,7 @@ Each check returns a list of warning messages (empty if all is well).
 from datetime import datetime
 
 from .converter import distance_meters
-from .phone_points import is_trip_point, tracker_id_for_trip
+from .phone_points import is_trip_point, phone_points_during_trip, tracker_id_for_trip
 
 # Dawarich's default "minutes between routes": phone points closer in time than this can end up in one track.
 TRACK_GAP_SECONDS = 30 * 60
@@ -67,7 +67,7 @@ def check_shortcut_heartbeat(points, start_timestamp, end_timestamp, max_silence
     ]
 
 
-def trip_track_problem(trip_name, trip_uid, route, points_around_trip):
+def trip_track_problem(trip_name, trip_uid, route, points_around_trip, keep_departure_minute=True):
     """Did Dawarich make a track from the trip, and cut the phone's track where the trip is?
     None if so, otherwise (what's wrong, whether sending the trip's points again can fix it).
 
@@ -76,7 +76,8 @@ def trip_track_problem(trip_name, trip_uid, route, points_around_trip):
     straight line from where the trip starts to where it ends.
 
     points_around_trip: Dawarich's points (with anomalies) from TRACK_GAP_SECONDS before
-    the trip to TRACK_GAP_SECONDS after it."""
+    the trip to TRACK_GAP_SECONDS after it.
+    keep_departure_minute: see phone_points.phone_points_during_trip."""
     if not any("track_id" in point for point in points_around_trip):
         return None  # this Dawarich doesn't say which track a point belongs to
 
@@ -94,13 +95,14 @@ def trip_track_problem(trip_name, trip_uid, route, points_around_trip):
                 "Dawarich, so the trip wasn't shown as a track, and the phone's track may have run in a "
                 "straight line across it.", True)
 
-    trip_start, trip_end = route[0]["timestamp"], route[-1]["timestamp"]
+    trip_end = route[-1]["timestamp"]
     phone_points = sorted((point for point in points_around_trip
                            if not is_trip_point(point) and not point.get("anomaly")),
                           key=lambda point: point["timestamp"])
-    if any(trip_start <= point["timestamp"] <= trip_end for point in phone_points):
-        return None  # phone points during the trip are deleted or moved first; judged in a later run
-    before = [point for point in phone_points if point["timestamp"] < trip_start]
+    if phone_points_during_trip(route, phone_points, keep_departure_minute):
+        return None  # phone points during the trip are deleted first; judged in a later run
+    # Points kept at the departure station can be inside the trip's departure minute.
+    before = [point for point in phone_points if point["timestamp"] <= trip_end]
     after = [point for point in phone_points if point["timestamp"] > trip_end]
     if before and after and before[-1].get("track_id") is not None \
             and before[-1].get("track_id") == after[0].get("track_id"):

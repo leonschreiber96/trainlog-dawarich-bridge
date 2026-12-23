@@ -13,7 +13,7 @@ no build step, standard library + Flask + SQLite + server-rendered pages with a 
 
 `Tracks::HandoffSplitter` cuts the phone's track at a trip's track only if the phone has **no point
 between the trip's first and last point**, and only runs after a track is generated. Deleting a
-point later recalculates the phone's track but never cuts it.
+point later recalculates the phone's track but doesn't by itself cut it.
 
 So: **while a ride runs, Dawarich holds only the ride's points, and they're cleared before the ride
 is sent.** Verified against a throwaway 1.26.1: see "Verified" below.
@@ -25,12 +25,17 @@ Against a throwaway Dawarich 1.26.1 (Docker, made-up points only):
 | Case | Phone track |
 |---|---|
 | Ride's phone points deleted, then trip sent (backfill and realtime) | cut around the trip |
-| Phone points arrive after the trip's track exists | runs straight across |
-| ... then deleted | still straight across: deleting never cuts |
-| ... then the trip sent again | cut |
+| One phone point at the departure stop left inside the trip's time (the open problem) | straight across |
+| The trip starts after that point instead | cut |
+| Two rides with one phone point at the transfer | cut around both |
+| Trip sent while the phone points still exist | straight across |
+| Late points (they arrive after the trip's track exists) | straight across |
+| ... deleted, then the trip sent again at once | cut |
+| Points deleted after sending, nothing else happening | stays straight across |
+| ... but other points arriving within an hour | cut after all |
 
-Follow-up run (station point inside/before the trip, transfer between two rides, send before
-delete, resend at once): pending.
+The last two: the splitter only runs when Dawarich builds a track, and only looks at tracks created in
+the last hour (`HandoffSplitter::RECENT_WINDOW`). So deleting afterwards can't be relied on.
 
 ## Behaviour changes
 

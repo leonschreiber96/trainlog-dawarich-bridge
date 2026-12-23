@@ -4,7 +4,9 @@ Ported from csv_to_dawarich.py with the same default settings and the same resul
 
 How the timestamps are made:
 * The trip starts at utc_start_datetime + departure_delay and ends at
-  utc_end_datetime + arrival_delay (delays are in seconds).
+  utc_end_datetime + arrival_delay (delays are in seconds). A phone point still at the
+  departure stop in that first minute moves the start just after it (an exact anchor at
+  0 meters, see phone_anchors.departure_wait).
 * Stops along the way (trainlog "waypoints") with a known time become extra time
   anchors. Realtime stop times are used as they are; scheduled stop times get the
   delay, interpolated between the departure and arrival delay. Where a stop's departure
@@ -127,7 +129,7 @@ def convert_trip(row, simplify_tolerance_meters=SIMPLIFY_TOLERANCE_METERS, exact
 
     Each route point is a dict with "timestamp", "latitude" and "longitude".
     exact_anchors: [[timestamp, meters along the route], ...] in route order, from
-    phone_anchors.choose_exact_anchors.
+    phone_anchors.choose_exact_anchors. One at 0 meters is when the ride hadn't left yet.
     """
     warnings = []
     route, times, anchor_indices = timed_route(row, warnings, exact_anchors)
@@ -197,9 +199,16 @@ def distances_along(route):
     return distance_along_route
 
 
+def start_after_departure_wait(basis, exact_anchors):
+    """The basis with the start moved after the exact anchors at 0 meters: the phone was still at the
+    departure stop then, so the ride can't have left (see phone_anchors.departure_wait)."""
+    waited = [int(timestamp) for timestamp, meters in exact_anchors if float(meters) == 0]
+    return basis._replace(start=max(basis.start, max(waited) + 1)) if waited else basis
+
+
 def timed_route(row, warnings, exact_anchors=()):
     """(route vertices, a timestamp for each, indices of the anchor vertices)."""
-    basis = trip_basis(row, warnings)
+    basis = start_after_departure_wait(trip_basis(row, warnings), exact_anchors)
     route, distance_along_route, stops = basis.route, basis.distance_along_route, basis.stops
     start = Anchor(0, basis.start, ENDPOINT)
 

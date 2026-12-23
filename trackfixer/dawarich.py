@@ -68,12 +68,6 @@ class DawarichClient:
             batch = locations[batch_start : batch_start + POINTS_PER_CREATE_REQUEST]
             self._call("POST", "/api/v1/points", body={"locations": batch})
 
-    def move_points(self, moves):
-        """Give points another timestamp: [(point as from get_points, new timestamp), ...].
-        Dawarich's API can't change a point's time, so a copy is created and the point deleted."""
-        self.create_raw_points([copy_of_point(point, timestamp) for point, timestamp in moves])
-        self.delete_points([point["id"] for point, _ in moves])
-
     def delete_points(self, point_ids):
         """Delete points by id. Dawarich then recalculates the tracks they belonged to."""
         for batch_start in range(0, len(point_ids), POINTS_PER_DELETE_REQUEST):

@@ -186,8 +186,12 @@ def exact_anchors_for(row):
         return [], []
     exact_anchors, statuses = phone_anchors.assess_phone_fixes(row, fixes)
     notes = []
-    if exact_anchors:
-        notes.append(f"Timed with {len(exact_anchors)} phone point(s)")
+    waited_until = [timestamp for timestamp, meters in exact_anchors if meters == 0]
+    if waited_until:
+        notes.append(f"Starts after your last phone point at the departure stop "
+                     f"({time.strftime('%H:%M:%S', time.localtime(waited_until[0]))})")
+    if len(exact_anchors) > len(waited_until):
+        notes.append(f"Timed with {len(exact_anchors) - len(waited_until)} phone point(s)")
     contradicting = sum(status == phone_anchors.CONTRADICTS_STOP for status in statuses.values())
     if contradicting:
         notes.append(f"{contradicting} phone point(s) contradicted trainlog's realtime stop times and weren't used")

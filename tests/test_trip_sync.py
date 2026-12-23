@@ -139,13 +139,12 @@ class PhonePointCleanupTest(unittest.TestCase):
 
         # The points waiting at the stop and getting off at the other are kept.
         self.assertEqual(log.phone_points_deleted, 6)
-        # The one waiting at the stop in the departure minute, after the trip's first second, is moved to the
-        # second before it, so the walk to the stop ends before the trip starts.
-        trip_start = berlin_timestamp("12:16:00")
-        waiting = [point for point in points_of_tracker(dawarich, APP_TRACKER_ID)
-                   if trip_start - 10 <= point["timestamp"] <= trip_start + 60]
-        self.assertEqual([point["timestamp"] for point in waiting], [trip_start - 1])
-        self.assertEqual(waiting[0]["accuracy"], 15)
+        # The phone was still at the stop at 12:16:41, so the trip starts a second later, and the walk to
+        # the stop keeps its last point, unchanged.
+        self.assertEqual(points_of_tracker(dawarich, "trainlog-1234")[0]["timestamp"], berlin_timestamp("12:16:42"))
+        self.assertIn(berlin_timestamp("12:16:41"),
+                      [point["timestamp"] for point in points_of_tracker(dawarich, APP_TRACKER_ID)])
+        self.assertIn("departure stop (", database.get_trip("1234")["status_detail"])
         self.assertEqual(database.get_trip("1234")["phone_points_deleted"], 6)
         self.assertEqual(len(list(settings.deleted_points_directory.glob("*.json"))), 1)
         # The old trainlog import of the example day is still there, which is reported.
@@ -154,6 +153,22 @@ class PhonePointCleanupTest(unittest.TestCase):
         second_log = new_run_log()
         remove_phone_points_during_trips(dawarich, settings, second_log)
         self.assertEqual(second_log.phone_points_deleted, 0)
+
+    def test_a_trip_that_started_after_your_wait_spares_no_point_at_the_stop(self):
+        settings = temporary_settings()
+        dawarich = FakeDawarich(example_day_points())
+        sync_trips([example_bus_trip_row()], True, dawarich, new_run_log())
+        # A point at the stop that reached Dawarich too late to time the trip, 10 seconds into it.
+        self.assertIn("departure stop (", database.get_trip("1234")["status_detail"])
+        latitude, longitude = meters_to_latitude_longitude(position_along_bus_route(0.01))
+        late = {"id": 900, "timestamp": berlin_timestamp("12:16:52"), "latitude": str(latitude),
+                "longitude": str(longitude), "tracker_id": APP_TRACKER_ID, "accuracy": 10}
+        set_sent_at(days_ago=3)
+        dawarich.points.append(late)
+
+        remove_phone_points_during_trips(dawarich, settings, new_run_log())
+
+        self.assertNotIn(900, [point["id"] for point in dawarich.points])
 
     def test_deletes_nothing_above_the_safety_limit(self):
         settings = temporary_settings(max_phone_points_deleted_per_run=5)
@@ -183,10 +198,7 @@ class PhonePointCleanupTest(unittest.TestCase):
             return [message for _, message, _ in log.problems if "no track" in message]
 
         def an_hour_passes():
-            # Relative to now: only trips of the last RECHECK_DAYS are checked.
-            earlier = datetime.now(timezone.utc) - timedelta(hours=2)
-            with database.connect() as connection:
-                connection.execute("UPDATE trips SET sent_at = ?", (earlier.isoformat(timespec="seconds"),))
+            set_sent_at(days_ago=2 / 24)
 
         # Right after sending, Dawarich is still building tracks.
         ids_as_sent = trip_point_ids()
@@ -212,6 +224,13 @@ class PhonePointCleanupTest(unittest.TestCase):
         self.assertEqual(trip_point_ids(), resent_ids)
         self.assertEqual(len(track_warnings(warning_log)), 1)
         self.assertIn("Sending its points again didn't help", track_warnings(warning_log)[0])
+
+
+def set_sent_at(days_ago):
+    """Relative to now: only trips sent (or taken) in the last RECHECK_DAYS are checked."""
+    sent_at = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    with database.connect() as connection:
+        connection.execute("UPDATE trips SET sent_at = ?", (sent_at.isoformat(timespec="seconds"),))
 
 
 def berlin_timestamp(time_text):

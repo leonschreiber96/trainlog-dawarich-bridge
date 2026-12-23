@@ -5,12 +5,13 @@ from datetime import datetime, timezone
 
 from trackfixer.converter import convert_trip, distance_meters
 from trackfixer import database
-from trackfixer.phone_anchors import (AT_A_STOP, CONTRADICTS_STOP, IGNORED, MIN_DEVIATION_SECONDS, NOT_NEEDED,
-                                      UNUSABLE, USED, assess_phone_fixes, choose_exact_anchors, explain_phone_fixes,
-                                      fixes_from_points)
+from trackfixer.phone_anchors import (AT_A_STOP, AT_DEPARTURE, CONTRADICTS_STOP, IGNORED, MIN_DEVIATION_SECONDS,
+                                      NOT_NEEDED, UNUSABLE, USED, assess_phone_fixes, choose_exact_anchors,
+                                      explain_phone_fixes, fixes_from_points)
 from trackfixer.web import create_app
 
-from .helpers import APP_TRACKER_ID, encode_path, meters_to_latitude_longitude, temporary_settings
+from .helpers import (APP_TRACKER_ID, BUS_ROUTE_CORNERS, encode_path, example_bus_trip_row,
+                      meters_to_latitude_longitude, position_along_bus_route, temporary_settings)
 from .test_converter import meters_before, position_at, s_bahn_trip_row, utc, waiting_at_hauptbahnhof
 
 # A car ride with a traffic jam, modelled on a real one (made-up place and times, UTC):
@@ -222,6 +223,65 @@ class PhoneAnchorTest(unittest.TestCase):
         ]
         self.assertEqual([fix["timestamp"] for fix in fixes_from_points(points, START, END)],
                          [START + 60, START + 180, START + 240])
+
+
+class DepartureWaitTest(unittest.TestCase):
+    """The bus of the example day leaves at 11:16 UTC, from the first corner of its route."""
+
+    START = int(datetime(2026, 11, 10, 11, 16, tzinfo=timezone.utc).timestamp())
+    STOP = BUS_ROUTE_CORNERS[0]
+
+    def assess(self, fixes, **changes):
+        row = example_bus_trip_row(**changes)
+        anchors, statuses = assess_phone_fixes(row, fixes)
+        route, _ = convert_trip(row, exact_anchors=anchors)
+        return anchors, statuses, route[0]["timestamp"] - self.START
+
+    def test_the_ride_starts_after_the_last_point_at_the_stop_in_its_departure_minute(self):
+        anchors, statuses, seconds_later = self.assess([fix(self.START + 20, self.STOP), fix(self.START + 40, self.STOP)])
+        self.assertEqual(anchors, [[self.START + 40, 0.0]])
+        self.assertEqual(seconds_later, 41)
+        self.assertEqual(list(statuses.values()), [AT_DEPARTURE, AT_DEPARTURE])
+
+    def test_a_point_at_exactly_the_departure_time_counts(self):
+        _, _, seconds_later = self.assess([fix(self.START, self.STOP)])
+        self.assertEqual(seconds_later, 1)
+
+    def test_only_points_at_the_stop_in_the_departure_minute_count(self):
+        away = (self.STOP[0] - 400, self.STOP[1])
+        for wait in ([fix(self.START + 40, away)], [fix(self.START + 70, self.STOP)]):
+            with self.subTest(wait=wait):
+                _, statuses, seconds_later = self.assess(wait)
+                self.assertEqual(seconds_later, 0)  # they may still time the ride like any other point
+                self.assertNotIn(AT_DEPARTURE, statuses.values())
+
+    def test_not_for_trips_you_dont_wait_for(self):
+        anchors, _, seconds_later = self.assess([fix(self.START + 40, self.STOP)], type="walk")
+        self.assertEqual((anchors, seconds_later), ([], 0))
+
+    def test_an_ignored_point_doesnt_move_the_start(self):
+        anchors, statuses, seconds_later = self.assess([fix(self.START + 40, self.STOP)],
+                                                       ignored_phone_fixes=[self.START + 40])
+        self.assertEqual((anchors, seconds_later), ([], 0))
+        self.assertEqual(statuses[self.START + 40], IGNORED)
+
+    def test_not_if_a_stop_would_lose_its_time(self):
+        # The bus is at its first stop, some 200 m on, in the departure minute too: starting at :59 leaves no
+        # second of that minute for getting there.
+        x, y = position_along_bus_route(0.12)
+        latitude, longitude = meters_to_latitude_longitude((x, y))
+        stop = {"lat": latitude, "lng": longitude, "stop": {"arr_rt": "2026-11-10 11:16:00"}}
+        anchors, _, seconds_later = self.assess([fix(self.START + 58, self.STOP)], waypoints=json.dumps([stop]))
+        self.assertEqual((anchors, seconds_later), ([], 0))
+        # With a point earlier in the minute there's time for both.
+        anchors, _, seconds_later = self.assess([fix(self.START + 20, self.STOP)], waypoints=json.dumps([stop]))
+        self.assertEqual((anchors[0], seconds_later), ([self.START + 20, 0.0], 21))
+
+    def test_not_if_the_ride_would_become_too_fast(self):
+        # 1.8 km in one minute, by trainlog: starting at :58 would leave a second or two for it.
+        anchors, _, seconds_later = self.assess([fix(self.START + 58, self.STOP)],
+                                                utc_end_datetime="2026-11-10 11:17:00")
+        self.assertEqual((anchors, seconds_later), ([], 0))
 
 
 class TripTimingPageTest(unittest.TestCase):

@@ -15,7 +15,11 @@ def berlin_time(timestamp):
 
 class PhonePointsDuringTripTest(unittest.TestCase):
     def test_finds_the_app_points_of_the_bus_ride_but_keeps_the_walk_to_the_stop(self):
-        route, _ = convert_trip(example_bus_trip_row())
+        # The ride starts after the last point at the stop, 12:16:41 (see phone_anchors.departure_wait).
+        waited_until = next(point["timestamp"] for point in example_day_points()
+                            if berlin_time(point["timestamp"]) == "12:16:41")
+        route, _ = convert_trip(example_bus_trip_row(), exact_anchors=[[waited_until, 0.0]])
+        self.assertEqual(route[0]["timestamp"], waited_until + 1)
         found = phone_points_during_trip(route, example_day_points())
 
         # 12:16:41 (waiting at the stop, in trainlog's departure minute) and 12:25:33 (getting off at the
@@ -42,8 +46,8 @@ class PhonePointsDuringTripTest(unittest.TestCase):
         found = phone_points_during_trip(route, [waiting_at_the_stop, getting_off, still_on_the_bus])
         self.assertEqual(found, [still_on_the_bus])
 
-    def test_a_point_at_the_stop_in_the_departure_minute_is_kept(self):
-        # The phone records nothing while you wait, and its next point as the bus moves off: the walk ends there.
+    def test_a_point_at_the_stop_in_the_departure_minute_is_kept_for_trips_sent_before(self):
+        # Earlier versions started the trip at :00 and left such a point where the walk ends.
         route, _ = convert_trip(example_bus_trip_row())
         trip_start = route[0]["timestamp"]
 
@@ -54,8 +58,10 @@ class PhonePointsDuringTripTest(unittest.TestCase):
 
         moving_off = phone_point(trip_start + 40, position_along_bus_route(0.02))  # ~40 m from the stop
         a_minute_later = phone_point(trip_start + 70, position_along_bus_route(0.02))
-        found = phone_points_during_trip(route, [moving_off, a_minute_later])
-        self.assertEqual(found, [a_minute_later])
+        points = [moving_off, a_minute_later]
+        self.assertEqual(phone_points_during_trip(route, points, keep_departure_minute=True), [a_minute_later])
+        # A trip being sent has no phone point during its time, or Dawarich wouldn't cut the phone's track.
+        self.assertEqual(phone_points_during_trip(route, points), points)
 
     def test_a_trip_logged_at_the_wrong_time_is_recognized(self):
         # A trip at the same time as the bus ride, but about 5 km away: the phone was
@@ -133,17 +139,15 @@ class TripTrackCheckTest(unittest.TestCase):
         self.assertTrue(resending_can_fix_it)
 
     def test_walk_ending_at_the_stop_in_the_departure_minute(self):
-        # Such a point is moved to just before the trip first, so it's judged after that.
+        # As trips sent by earlier versions have it: such a point doesn't stop the check.
         last = self.walk_to_the_stop[-1]
         at_the_stop = dict(last, timestamp=self.route[0]["timestamp"] + 30,
                            latitude=self.route[0]["latitude"], longitude=self.route[0]["longitude"])
-        canteen_in_the_walk_track = [dict(point, track_id=self.WALK_TRACK) for point in self.canteen]
-        self.assertIsNone(self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points
-                                     + canteen_in_the_walk_track))
+        self.assertIsNone(self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points + self.canteen))
 
-        moved = dict(at_the_stop, timestamp=self.route[0]["timestamp"] - 1)
-        self.assertIsNone(self.check(self.walk_to_the_stop + [moved] + self.trip_points + self.canteen))
-        description, _ = self.check(self.walk_to_the_stop + [moved] + self.trip_points + canteen_in_the_walk_track)
+        canteen_in_the_walk_track = [dict(point, track_id=self.WALK_TRACK) for point in self.canteen]
+        description, _ = self.check(self.walk_to_the_stop + [at_the_stop] + self.trip_points
+                                    + canteen_in_the_walk_track)
         self.assertIn("straight line across the bus ride", description)
 
     def test_nothing_is_judged_without_track_ids(self):
