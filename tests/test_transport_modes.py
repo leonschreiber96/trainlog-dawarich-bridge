@@ -59,6 +59,55 @@ class TransportModeTest(unittest.TestCase):
     def modes(self):
         return self.dawarich.modes_of_tracker(TRIP)
 
+    def test_every_trip_gets_the_mode_of_its_type_and_it_is_not_your_choice(self):
+        self.sent_and_built()
+
+        log = self.full_run()
+        self.dawarich.rebuild_tracks()
+        self.full_run()
+
+        self.assertEqual((self.modes(), self.chosen()), (["bus"], None))
+        self.assertEqual(log.problems, [])
+
+    def test_a_reset_to_automatic_is_set_again(self):
+        self.sent_and_built()
+        self.full_run()
+        self.dawarich.segments_of_tracker(TRIP)[0].update(transportation_mode="driving", manually_corrected=False)
+
+        self.full_run()
+
+        self.assertEqual(self.modes(), ["bus"])
+
+    def test_going_back_to_the_mode_of_the_type_is_your_choice_too(self):
+        self.sent_and_built()
+        self.full_run()
+        for mode in ["train", "bus"]:
+            self.correct(mode)
+            self.full_run()
+            self.assertEqual(self.modes(), [mode])
+
+    def test_a_type_dawarich_has_no_mode_for_keeps_what_it_detects_until_you_choose(self):
+        self.send(type="ski")
+        self.dawarich.build_tracks()
+
+        self.full_run()
+        self.assertFalse(self.dawarich.segments_of_tracker(TRIP)[0]["manually_corrected"])
+
+        self.correct("cycling")
+        self.full_run()
+        self.dawarich.rebuild_tracks()
+        self.full_run()
+        self.assertEqual(self.modes(), ["cycling"])
+
+    def test_a_trip_without_a_track_yet_is_done_in_a_later_run(self):
+        self.send()
+
+        self.assertEqual(self.full_run().problems, [])
+        self.dawarich.build_tracks()
+        self.full_run()
+
+        self.assertEqual(self.modes(), ["bus"])
+
     def test_your_correction_comes_back_after_the_trip_is_sent_again_without_a_run_in_between(self):
         self.sent_and_built()
         self.correct("train")
@@ -115,7 +164,7 @@ class TransportModeTest(unittest.TestCase):
         self.full_run()
 
         self.assertIsNone(self.chosen())
-        self.assertEqual(self.modes(), ["stationary", "driving"])
+        self.assertEqual(self.modes(), ["stationary", "bus"])
 
     def test_two_different_corrections_both_stay(self):
         self.sent_and_built(parts=2)
@@ -217,8 +266,11 @@ class TransportModeTest(unittest.TestCase):
         self.full_run()
 
         self.send(type="ferry")
+        self.dawarich.build_tracks()
+        self.full_run()
 
         self.assertIsNone(self.chosen())
+        self.assertEqual(self.modes(), ["boat"])
 
     def test_a_dawarich_without_the_segments_api_still_gets_changed_trips(self):
         self.sent_and_built()

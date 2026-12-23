@@ -1,9 +1,9 @@
 """The transport mode of each trip's track in Dawarich.
 
-Dawarich detects the mode from speeds, and you can correct it there. A correction is lost when the trip's
-points are sent again, or with "Recalculate tracks & stats". So your choice is read from Dawarich and kept
-here per trip (trips.mode_chosen): before a trip's points are deleted, and at the end of every full run,
-which also sets it again where it's missing.
+Dawarich detects the mode from speeds, but trainlog knows it: every full run (nightly, "Run now", upload)
+sets it. Where you correct it in Dawarich, your choice counts instead. A correction there is lost when the
+trip's points are sent again, or with "Recalculate tracks & stats", so your choice is read from Dawarich and
+kept here per trip (trips.mode_chosen): before a trip's points are deleted, and in every full run.
 
 trips.mode_set is the mode a trip's track had when this app last set it, so that a correction to another
 one is known to be yours.
@@ -15,12 +15,30 @@ from . import database
 from .dawarich import DawarichError
 from .phone_points import tracker_id_for_trip
 
+# Dawarich's mode for each trainlog trip type. It has none for trams and metros. Other types (aerialway,
+# scooter, ski, other) keep what Dawarich detects, unless you choose one.
+MODE_BY_TRIP_TYPE = {
+    "walk": "walking",
+    "run": "running",  # only in drawn trips
+    "cycle": "cycling",
+    "car": "driving",
+    "bus": "bus",
+    "train": "train",
+    "rail": "train",
+    "tram": "train",
+    "metro": "train",
+    "funicular": "train",
+    "ferry": "boat",
+    "air": "flying",
+    "helicopter": "flying",
+}
+
 # A correction to one of these is about a stop or a gap, not about how you travelled.
 NOT_A_CHOICE = {"stationary", "unknown"}
 
 
 def keep_trip_modes(dawarich, log):
-    """At the end of a full run: note your corrections, and set your choice on the tracks that lack it."""
+    """At the end of a full run: note your corrections, and set each trip's mode on the tracks that lack it."""
     from .trip_sync import describe_stored_trip  # trip_sync imports this module
 
     changed, switched_off = 0, Counter()
@@ -96,7 +114,8 @@ def read_choice(trip, segments):
     corrected = [segment for segment in segments
                  if segment["manually_corrected"] and segment["transportation_mode"] not in NOT_A_CHOICE]
     modes = {segment["transportation_mode"] for segment in corrected}
-    wanted = chosen
+    default = MODE_BY_TRIP_TYPE.get(trip["trip_type"])
+    wanted = chosen or default
     new = modes - {mode_set, wanted}
     may_change = True
     if len(new) == 1 and modes - new <= {mode_set}:
@@ -108,7 +127,7 @@ def read_choice(trip, segments):
         database.record_trip_mode_set(trip["uid"], None)  # so that one mode for all parts is seen as yours again
     if chosen != trip["mode_chosen"]:
         database.record_trip_mode_chosen(trip["uid"], chosen)
-    return chosen, may_change
+    return chosen or default, may_change
 
 
 def mode_covering_most_time(segments):
