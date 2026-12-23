@@ -69,7 +69,7 @@
       <div class="form-row"><input type="file" name="trainlog_csv" accept=".csv,text/csv"></div>
       <div class="form-row">
         <label><input type="checkbox" name="is_complete_export" value="yes" checked> It's a complete export</label>
-        {{ tip("tip-complete", "Trips that are missing from a complete export are marked as gone from trainlog. Their points stay in Dawarich until you delete them on the trip's page.") }}
+        {{ tip("tip-complete", "Trips that are missing from a complete export are marked as gone from trainlog, unless more than 10 are missing at once. Their points stay in Dawarich until you delete them on the trip's page.") }}
       </div>
       <div class="form-row"><button class="primary" {% if run_is_going %}disabled{% endif %}>Upload</button></div>
     </form>
