@@ -21,6 +21,7 @@ The tool runs as a small service on a homelab (Docker), with a web UI on the VPN
 - Dawarich builds **tracks separately per tracker id**. Points of different tracker ids never share a track.
 - Within one tracker id, a track is cut by a time gap (default 30 min between routes) and at stops (points staying within a stop radius for ~5 min or more end a track; the stop's points get no track).
 - Dawarich cuts the phone's track where **another tracker's track fills the gap**. If a trip gets no track of its own, the phone's track runs in a straight line from where the trip starts to where it ends.
+- It cuts there only if the phone has **no point between the trip's first and last point**, and only **when a track is built** (checked with 1.26.1: `app/services/tracks/handoff_splitter.rb` and a running instance). So phone points during a trip have to be deleted before the trip is sent.
 - Users can correct a track's transport mode in Dawarich's UI. "**Recalculate tracks & stats**" deletes and rebuilds all tracks of a year, and **loses every manual mode correction**. The tool must never need it as a routine fix.
 - Points **recorded up to ~6 hours before they arrive** go into tracks in real time. Older points go through a separate backfill, which only builds tracks from points that have no track yet and leaves existing tracks alone.
 - Dawarich **refuses a second point at the same time and place**.
@@ -31,7 +32,7 @@ The tool runs as a small service on a homelab (Docker), with a web UI on the VPN
 
 ### ⚠ Dawarich's track generation has changed several times while this tool existed
 
-Several of the problems below, and the currently open one (section 6), may come from a Dawarich update that changed how tracks are built, not from a bug in this tool: real-time vs. backfill generation, how and when tracks get cut, stop handling, which points count. The "facts" above were each established at some point and may no longer all hold.
+Several of the problems below may come from a Dawarich update that changed how tracks are built, not from a bug in this tool: real-time vs. backfill generation, how and when tracks get cut, stop handling, which points count. The "facts" above were each established at some point and may no longer all hold.
 
 **Before designing anything that depends on how Dawarich builds tracks, check it against the Dawarich version that's actually running.** Read its track generation code or changelog for the relevant versions, and test with real points. Consider recording which Dawarich version a rule was verified against, and having the tool notice when the version changes.
 
@@ -44,13 +45,14 @@ Several of the problems below, and the currently open one (section 6), may come 
 - Each trip has a fingerprint of the fields that affect its points. Changing something else, such as a note, sends nothing.
 - When the conversion or timing logic changes, all affected trips have to be sent again on purpose (a version number), because resending loses mode corrections.
 - Not sent: places (restaurants, POIs, accommodation), trips without exact times, future trips. Future trips are sent once they're over.
-- Trips deleted in trainlog are marked as such in the tool and the user is notified. but the points are not deleted from Dawarich, since it might have been a download error or trainlog might have a bug or something.
+- Trips deleted in trainlog are marked as such in the tool and the user is notified. but the points are not deleted from Dawarich, since it might have been a download error or trainlog might have a bug or something. The trip's page offers to delete them.
 - Each trip carries its mode of transport.
 
 ### 3.2 Removing the phone's duplicate of each ride
 - Phone points recorded during a trip only add a second, worse track of the same ride, so they get deleted. That covers points inside the trip's time, plus points a few minutes before or after that lie on the route (trainlog times are minute-precise, and rides run late).
 - **Exceptions at the stations:** points at the departure station before departure, or at the arrival station after arrival, are kept. That's where the walk to or from the station ends or starts. Platforms are long, so "at the station" is a radius (~150 m).
-- Everything deleted is **backed up** to files first.
+- Everything deleted is **backed up** to files first, and recorded for the trip so its page can show it.
+- They are deleted **before** the trip is sent (section 2). A ride boarded at a stop starts after the phone's last point there, so that point can stay without overlapping the trip.
 - **Safety limits:** no deletion for a trip if most of its phone points are far from its route (the trip's time in trainlog is probably wrong: wrong day or time zone). No deletion at all if one run would delete more than a configurable maximum.
 - Trips from the last ~30 days are rechecked every run, because phone points can reach Dawarich days late (phone offline).
 
@@ -84,8 +86,9 @@ trainlog knows the departure, the arrival and some stop times, all to the minute
 ### 3.6 Web UI
 - **Overview**: last runs, "Run now", CSV upload, connection tests (Dawarich API key, trainlog login and export, a test email).
 - **Runs**: each run's log and problems.
-- **Trips list**, and **a page per trip**: route, stops, phone points, what became of each point, how far each is from trainlog's times. Points can be **ignored or used again**, which sends the trip again right away. The choice survives later exports.
-- **Drawn trips** editor.
+- **Trips list**, and **a page per trip** (drawn trips too): route, stops, and the phone points deleted for it with time, accuracy, what each did for the trip's times and how far off the trip it is, next to the points Dawarich still has. Points can be **left out or used again**, which sends the trip again right away. The choice survives later exports.
+- **Drawn trips** editor: every phone point is marked by what happens to it (staying, deleted on save, already deleted, timing the route, left out).
+- Explanations are behind "?" buttons rather than on the page.
 
 ### 3.7 Health checks (on the last 24 h)
 - The Shortcut and the app use the same tracker id, or Dawarich keeps them in separate tracks. Only the latest point of each counts, so a fix during the day clears the warning straight away.
@@ -131,22 +134,9 @@ One email per run if anything produced a warning or error. Each problem names it
 17. **A 1-second ride from a stop to a phone point**: the speed limit now applies next to phone points too, and sections between two phone points are left out of the average speed.
 18. **Phone points that lie on the route but are wrong** (underground, the phone guesses from cell towers or Wi-Fi), giving 126 km/h on a metro: can be ignored per trip in the UI, plus a warning when a sent trip goes too fast.
 19. **A whole minute of waiting at a stop**, then rushing to the next one, when arrival and departure were in consecutive minutes: the wait is kept short.
-20. **The walk to a bus stop ended hundreds of meters short**: the phone records nothing while you wait, and its next point comes when the bus moves off, inside trainlog's departure minute, so that point was deleted. Points at the departure station are now kept during the departure minute. This one led straight to the open problem below.
+20. **The walk to a bus stop ended hundreds of meters short**: the phone records nothing while you wait, and its next point comes when the bus moves off, inside trainlog's departure minute, so that point was deleted. Points at the departure station are now kept during the departure minute. This one led straight to item 21.
+21. **The phone's track ran straight across short rides**: the point kept by item 20 lay inside the trip's first minute, and Dawarich doesn't cut the phone's track where the phone has a point during the trip; resending couldn't help. A ride boarded at a stop now starts after that point, and phone points are deleted before a trip is sent. Trips left broken this way are sent again once (within the rechecked days).
 
 ## 6. Open problem
 
-Since item 20, a run has reported 7 short Berlin metro and bus trips where "the phone's track ran in a straight line across the trip; resending didn't help". In the one checked by hand, the trip's own track was correct, but the phone's track ran straight from the phone's last point at the departure station to its first point at the arrival station.
-
-Likely cause, **not verified**: the phone point now kept at the departure station is up to 59 s *after* the trip's first point, because the trip starts at second :00 of trainlog's departure minute. The phone's track and the trip's track then overlap in time, and Dawarich (at least the running version) doesn't cut the phone's track there. Resending the trip can't change that.
-
-Things to verify before choosing a fix:
-- How the running Dawarich version decides where to cut a track, and whether an overlap in time is really what stops it. See the warning in section 2.
-- Whether these trips were fine before item 20.
-
-Directions considered, none decided:
-- Have the trip start after that phone point. trainlog only gives the minute, and the phone shows the ride hadn't left yet.
-- Move that phone point to just before the trip starts.
-- Undo item 20 and accept the shorter walk.
-- Change how the check judges it.
-
-Open question for the user: should the tool ever change the phone's own points (time or position), or only its own trip points?
+None known. The last one (item 21) was checked against Dawarich 1.26.1 with made-up points. The question it raised, whether the tool should change the phone's own points, didn't need an answer: runs only delete them, they never change a time or position.

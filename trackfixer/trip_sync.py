@@ -212,8 +212,8 @@ def warn_if_too_fast(row, fastest_kmh, phone_point_count, log):
     if top_kmh is None or fastest_kmh <= top_kmh:
         return
     if phone_point_count:
-        hint = (f"It's timed with {phone_point_count} phone point(s): if one of them is wrong, ignore it on the "
-                "trip's page.")
+        hint = (f"It's timed with {phone_point_count} phone point(s): if one of them is wrong, leave it out on "
+                "the trip's page.")
     else:
         hint = f"It's not timed with phone points, so a time {where_trip_is_kept(row['uid'])} is probably wrong."
     log.warning(f"{describe_csv_row(row)} goes {fastest_kmh:.0f} km/h somewhere, faster than a {row.get('type')} "

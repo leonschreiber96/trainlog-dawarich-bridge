@@ -66,4 +66,5 @@ Flask, SQLite and server-rendered pages; no build step.
 - Never cost the user manual transport mode corrections: don't bump `CONVERTER_VERSION` or
   `PHONE_ANCHOR_VERSION` (both send trips again) unless that's the point of the change.
 - How Dawarich builds tracks changes between versions. Check rules that depend on it against the
-  source and a running instance of the version concerned before designing on them.
+  source and a running instance of the version concerned before designing on them. `VERSION_CHECKED` in
+  `trackfixer/dawarich.py` is the version they were last checked with.
