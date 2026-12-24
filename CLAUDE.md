@@ -1,18 +1,5 @@
 # Working instructions
 
-## Temporary: full-auto mode
-
-Set on 2026-12-23. It stays in force until the user says they are returning to the human-in-the-loop
-workflow. Remove this section then.
-
-- Wherever these instructions say to ask the user first (plan approval, commit approval, scope
-  extensions), don't wait for the user: spin up a sub agent on the **Opus** model and let it decide.
-  Give it what it needs to judge (the plan or the diff and commit message, and the user's request),
-  and follow its decision. Keeping one Opus agent and continuing it saves it re-reading everything.
-- Everything else below still applies: feature branches, never `main`, small commits, plan first.
-- In the final report, say which decisions the Opus agent made in the user's place.
-- This mode only replaces asking. It doesn't widen what may be done: see "Hard limits".
-
 ## Hard limits
 
 - You can't reach the user's real databases, Dawarich or trainlog from here, and must not try.
