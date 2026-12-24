@@ -10,14 +10,14 @@ from datetime import datetime
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, url_for
 
 from . import connection_checks, database, runner
-from .converter import trip_time_range
-from .dawarich import DawarichClient, DawarichError
+from .dawarich import VERSION_CHECKED, DawarichClient, DawarichError
 from .drawn_trips import (DRAWN_TRIP_TYPES, drawn_trips_for_list, form_values_for_editing,
                           stored_values_for_editing, trip_from_form)
-from .phone_anchors import assess_phone_fixes, explain_phone_fixes, fixes_from_points
 from .phone_points import DRAWN_TRIP_UID_PREFIX, is_drawn_trip, is_trip_point, tracker_id_for_trip
 from .scheduler import next_nightly_run
-from .trip_sync import with_ignored_phone_fixes
+from .trip_page import preview_of_saving, trip_points
+from .transport_modes import mode_of
+from .trip_sync import is_gone_with_points, with_ignored_phone_fixes
 
 TRIP_STATUS_LABELS = {
     database.IN_DAWARICH: "in Dawarich",
@@ -25,6 +25,19 @@ TRIP_STATUS_LABELS = {
     database.SKIPPED: "skipped",
     database.FAILED: "failed",
     database.REMOVED: "deleted",
+}
+GONE_FROM_TRAINLOG_LABEL = "gone from trainlog"
+# For the links that count trips by status, where "removed" covers both.
+TRIP_STATUS_LINK_LABELS = {**TRIP_STATUS_LABELS, database.REMOVED: "gone or deleted"}
+
+TRIP_STATUS_EXPLANATIONS = {
+    "in Dawarich": "Its points are in Dawarich.",
+    "planned": "Not over yet; it's sent afterwards.",
+    "skipped": "Not sent: not a journey, or without exact times.",
+    "failed": "Couldn't be converted; the notes say why.",
+    "deleted": "Deleted in trainlog or on the Drawn trips page. It has no points in Dawarich.",
+    GONE_FROM_TRAINLOG_LABEL: "Missing from trainlog's export. Its points are still in Dawarich; if you deleted "
+                              "the trip, delete them on its page.",
 }
 
 # What the Overview page's test buttons do (see connection_checks.py).
@@ -74,9 +87,24 @@ def create_app(settings):
             return ""
         return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
 
+    @app.template_filter("clock_of")
+    def clock_of(iso_text):
+        return datetime.fromisoformat(iso_text).astimezone().strftime("%H:%M:%S") if iso_text else ""
+
+    app.add_template_filter(run_changes, "changes")
+
+    @app.template_filter("duration")
+    def duration(seconds):
+        """1:05, or 8 s"""
+        whole = round(seconds)
+        return f"{whole} s" if whole < 60 else f"{whole // 60}:{whole % 60:02d} min"
+    # Globals, not context: the macros in _macros.html use them.
+    app.add_template_global(status_label)
+    app.add_template_global(status_explanation)
+
     @app.context_processor
     def shared_template_values():
-        return {"run_is_going": runner.is_running(), "trip_status_labels": TRIP_STATUS_LABELS,
+        return {"run_is_going": runner.is_running(), "trip_status_labels": TRIP_STATUS_LINK_LABELS,
                 "drawn_trip_id_of": drawn_trip_id_of}
 
     @app.get("/")
@@ -87,6 +115,8 @@ def create_app(settings):
             next_run=next_nightly_run(settings.nightly_run_time),
             runs=database.recent_runs(),
             trip_counts=database.trip_counts_by_status(),
+            dawarich_version=database.get_state(database.DAWARICH_VERSION),
+            version_checked=VERSION_CHECKED,
         )
 
     @app.post("/run")
@@ -128,43 +158,69 @@ def create_app(settings):
             trips=database.all_trips(status),
             selected_status=status,
             trip_counts=database.trip_counts_by_status(),
+            deleted_counts=database.deleted_point_counts(),
+            status_help="\n".join(f"{label}: {text}" for label, text in TRIP_STATUS_EXPLANATIONS.items()),
         )
 
     @app.get("/trips/<uid>")
     def trip_details(uid):
-        """How a trainlog trip is timed: its stops and the phone points kept for it, on a map."""
+        """A trip's phone points, deleted and kept, on a map and in a table, and how it's timed."""
         trip = database.get_trip(uid)
         if trip is None:
             abort(404)
-        if is_drawn_trip(uid):
-            return redirect(url_for("edit_drawn_trip", drawn_trip_id=drawn_trip_id_of(uid)))
-        try:
-            row = with_ignored_phone_fixes(json.loads(trip["csv_row"]))
-            timing = explain_phone_fixes(row, database.phone_fixes(uid))
-            error = None
-        except ValueError as problem:
-            timing, error = None, str(problem)
-        return render_template("trip.html", trip=trip, timing=timing, error=error)
+        row = json.loads(trip["csv_row"])
+        drawn_trip_id = drawn_trip_id_of(uid)
+        drawn_trip = database.get_drawn_trip(drawn_trip_id) if drawn_trip_id is not None else None
+        if drawn_trip is not None:  # as drawn now, with the points left out since it was last sent
+            row = dict(json.loads(drawn_trip["csv_row"]), uid=uid)
+        timing, error, points, summary = trip_points(trip, with_ignored_phone_fixes(row))
+        mode, mode_chosen = mode_of(trip)
+        return render_template("trip.html", trip=trip, timing=timing, error=error, points=points, summary=summary,
+                               mode=mode, mode_chosen=mode_chosen,
+                               drawn_trip_id=drawn_trip_id if drawn_trip is not None else None,
+                               gone_with_points=is_gone_with_points(trip) and not is_drawn_trip(uid),
+                               can_choose=trip["status"] != database.REMOVED,
+                               own_tracker_id=tracker_id_for_trip(uid))
 
     @app.post("/trips/<uid>/phone-points/<int:timestamp>")
     def ignore_phone_point(uid, timestamp):
-        """Ignore a phone point of a trainlog trip (or use it again), and send the trip again."""
-        if database.get_trip(uid) is None or is_drawn_trip(uid):
+        """Leave a phone point out of a trip's timing (or use it again), and send the trip again."""
+        trip = database.get_trip(uid)
+        if trip is None or trip["status"] == database.REMOVED:
             abort(404)
         ignored = request.form.get("ignored") == "yes"
-        if not database.set_phone_fix_ignored(uid, timestamp, ignored):
+        drawn_trip_id = drawn_trip_id_of(uid)
+        if drawn_trip_id is None:
+            found = database.set_phone_fix_ignored(uid, timestamp, ignored)
+            trigger, options = runner.TRIP_PAGE, {"trip_uid": uid}
+        else:
+            found = database.set_drawn_fix_ignored(drawn_trip_id, timestamp, ignored)
+            trigger, options = runner.DRAWN_TRIP, {}
+        if not found:
             abort(404)
-        what = "Phone point ignored" if ignored else "Phone point used again"
-        if runner.start_run_in_background(settings, runner.TRIP_PAGE, trip_uid=uid):
+        what = "Phone point left out" if ignored else "Phone point used again"
+        if runner.start_run_in_background(settings, trigger, **options):
             flash(f"{what}. The trip is being sent to Dawarich again; see the run on the Overview page.")
         else:
             flash(f"{what}. A run is still going, so Dawarich gets the trip's new times in the next run "
                   "(Run now when this one is done, or tonight).")
         return redirect(url_for("trip_details", uid=uid))
 
+    @app.post("/trips/<uid>/delete-points")
+    def delete_trip_points(uid):
+        """Delete from Dawarich the points of a trip that's gone from trainlog."""
+        if not is_gone_with_points(database.get_trip(uid)):
+            abort(404)
+        if runner.start_run_in_background(settings, runner.DELETE_TRIP_POINTS, trip_uid=uid):
+            flash("Its points are being deleted from Dawarich; see the run on the Overview page.")
+        else:
+            flash("A run is still going; try again when it's done.")
+        return redirect(url_for("trip_details", uid=uid))
+
     @app.get("/drawn-trips")
     def drawn_trips():
-        return render_template("drawn_trips.html", drawn_trips=drawn_trips_for_list(), types=DRAWN_TRIP_TYPES)
+        return render_template("drawn_trips.html", drawn_trips=drawn_trips_for_list(),
+                               deleted_counts=database.deleted_point_counts())
 
     @app.get("/drawn-trips/new")
     def new_drawn_trip():
@@ -196,7 +252,7 @@ def create_app(settings):
         start_drawn_trip_run("Deleted")
         return redirect(url_for("drawn_trips"))
 
-    @app.get("/drawn-trips/dawarich-points")
+    @app.get("/dawarich-points")
     def dawarich_points_for_map():
         try:
             start, end = int(request.args["start"]), int(request.args["end"])
@@ -223,33 +279,26 @@ def create_app(settings):
 
     @app.post("/drawn-trips/phone-anchors")
     def phone_anchors_for_map():
-        """Which phone points would time the drawn trip as it is in the editor (not saved yet):
-        those kept for it before (if it was saved) and those in Dawarich now."""
+        """For the drawn trip as it is in the editor (not saved yet): which phone points would time it
+        (of those kept for it before, if it was saved, and those in Dawarich now) and which would be deleted."""
         form = request.form.to_dict()
         form["origin"] = form.get("origin", "").strip() or "-"  # names don't matter here
         form["destination"] = form.get("destination", "").strip() or "-"
+        nothing = {"fixes": [], "doomed": [], "time_looks_wrong": False, "not_sent": ""}
         try:
             row, _ = trip_from_form(form)
-            start, end = trip_time_range(row)
         except ValueError:
-            return jsonify(fixes=[])
+            return jsonify(nothing)
 
-        fixes = {}
         drawn_trip_id = request.form.get("drawn_trip_id", type=int)
-        if drawn_trip_id is not None:
-            fixes = {fix["timestamp"]: fix for fix in database.phone_fixes(database.drawn_trip_uid(drawn_trip_id))}
+        row["uid"] = database.drawn_trip_uid(drawn_trip_id or 0)  # 0: not saved yet, nothing is kept for it
         try:
-            points = DawarichClient(settings.dawarich_url, settings.dawarich_api_key).get_points(start, end)
+            dawarich = DawarichClient(settings.dawarich_url, settings.dawarich_api_key)
+            return jsonify(preview_of_saving(row, dawarich.get_points))
         except DawarichError as error:
             return jsonify(error=str(error)), 502
-        for fix in fixes_from_points(points, start, end):
-            fixes.setdefault(fix["timestamp"], fix)
-        try:
-            _, statuses = assess_phone_fixes(row, list(fixes.values()))
         except ValueError:
-            return jsonify(fixes=[])
-        return jsonify(fixes=[dict(fix, status=statuses[timestamp]) for timestamp, fix in sorted(fixes.items())
-                              if start < timestamp < end])
+            return jsonify(nothing)
 
     def render_drawn_trip_editor(drawn_trip_id, values, error=None):
         uid = database.drawn_trip_uid(drawn_trip_id) if drawn_trip_id is not None else None
@@ -259,6 +308,7 @@ def create_app(settings):
             values=values,
             types=DRAWN_TRIP_TYPES,
             own_tracker_id=tracker_id_for_trip(uid) if uid else None,
+            deleted_points=[dict(point) for point in database.deleted_points(uid)] if uid else [],
             error=error,
         )
 
@@ -274,9 +324,36 @@ def create_app(settings):
         run = database.get_run(run_id)
         if run is None:
             abort(404)
-        return render_template("run.html", run=run, events=database.run_events(run_id))
+        events = database.run_events(run_id)
+        known_trips = {uid for uid in {event["trip_uid"] for event in events} if uid and database.get_trip(uid)}
+        return render_template("run.html", run=run, events=events, known_trips=known_trips)
 
     return app
+
+
+def status_label(trip):
+    """A trips table row's status, in words."""
+    if trip["status"] == database.REMOVED and trip["sent_fingerprint"] and not is_drawn_trip(trip["uid"]):
+        return GONE_FROM_TRAINLOG_LABEL
+    return TRIP_STATUS_LABELS.get(trip["status"], trip["status"])
+
+
+def status_explanation(trip):
+    return TRIP_STATUS_EXPLANATIONS.get(status_label(trip), "")
+
+
+def run_changes(run):
+    """What a run changed in Dawarich, in a few words. A run's counts are stored when it ends."""
+    changes = [(run["trips_sent"], "trip sent", "trips sent"),
+               (run["trips_removed"], "trip removed", "trips removed"),
+               (run["phone_points_deleted"], "phone point deleted", "phone points deleted")]
+    parts = [f"{count} {one if count == 1 else several}" for count, one, several in changes if count]
+    if parts:
+        return ", ".join(parts)
+    if run["outcome"] == database.RUNNING:
+        return ""
+    # A failed run, or one a restart interrupted, may have changed things before it stopped.
+    return "see its log" if run["outcome"] == database.FAILED_RUN else "nothing changed"
 
 
 def drawn_trip_id_of(trip_uid):

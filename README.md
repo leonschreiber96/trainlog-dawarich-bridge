@@ -29,17 +29,17 @@ Dawarich builds tracks **separately per `tracker_id`** (`PARTITION BY tracker_id
 
 For journeys that aren't in trainlog and that the phone recorded badly (walks, runs, bike and car
 rides): on the "Drawn trips" page, draw the route on a map, with the day and start and end time.
-The map shows Dawarich's points of that day; click one to use its time as start or end. Phone
-points during the trip are shown in orange: those are deleted once it's saved.
+The map shows Dawarich's points of that day; click one to use its time as start or end. Each phone
+point is marked by what happens to it, and the legend counts them: staying in Dawarich, deleted when
+you save, already deleted, timing the route (black ring) or left out by you (dashed ring).
 
 With "Follow roads and paths", each click is joined to the previous one along the way found by
 routing.openstreetmap.de (FOSSGIS's routing service that openstreetmap.org uses, profile by trip
 type). Your browser sends it the two places of each click; nothing else. Without it, clicks are
 joined by straight lines. Map tiles come from tile.openstreetmap.org.
 
-The phone points that time the route (see "Timing trips with the phone's points" below) are shown in
-green; click one to leave it out, or a dashed one to use it again. Points that were already deleted for
-the trip still show there.
+Click a phone point that times the route (see "Timing trips with the phone's points" below) to leave
+it out, or one with a dashed ring to use it again.
 
 A drawn trip is stored as a row in the format of trainlog's CSV export (`drawn_trips.py`), so it
 then goes through the same steps as a trainlog trip below: sent as its own tracker with its mode
@@ -74,6 +74,8 @@ Which points become anchors, each time the trip is converted:
   ride was at that time.
 - Not those recorded while waiting at a stop (within 150 m of it, between its arrival and departure):
   trainlog's times already cover that.
+- For a ride you board at a stop (train, tram, metro, bus, ferry), your last point at the departure stop
+  in the departure minute says it hadn't left yet: the trip starts right after it.
 - In route order, at plausible speeds: points that would mean going back along the route, or faster
   than a top speed for the kind of trip, are left out (e.g. a stale position).
 - Only where they change something: as long as a point is over 60 s off the times the trip has
@@ -85,13 +87,13 @@ Which points become anchors, each time the trip is converted:
 
 The points are taken right before a trip is sent, while they're still in Dawarich. Points that reach
 Dawarich later (the phone was offline) are added by the next runs, for 48 hours after sending. If they
-change the anchors, the trip is sent again, which loses a transport mode corrected in Dawarich
-meanwhile; so not later than that. A trip's notes say how many points time it. Planes get no anchors.
+change the anchors, the trip is sent again, which replaces its track; so not later than that. A trip's notes say how many points time it. Planes get no anchors.
 
-Each trip's page (Trips → a trip) shows its phone points on a map, what became of each, and how far
-it is from trainlog's times. A phone point can still be wrong, e.g. underground, where the phone guesses
-its place from cell towers and Wi-Fi: "Ignore" leaves it out and sends the trip to Dawarich again right
-away, "Use again" undoes that. When a trip is sent and goes faster somewhere than its kind of trip can
+Each trip's page (Trips → a trip, drawn ones too) lists the phone points deleted for it, with their
+time, accuracy, what each did for the trip's times and how far off the trip it is, on a map and in a
+table, next to the points Dawarich still has around the trip. A phone point can still be wrong, e.g.
+underground, where the phone guesses its place from cell towers and Wi-Fi: "Leave out" takes it out of
+the timing and sends the trip to Dawarich again right away, "Use again" undoes that. When a trip is sent and goes faster somewhere than its kind of trip can
 (the same top speeds as above), the run warns about it, so the problem email says which trip to look at,
 with a link to its page if `APP_URL` is set.
 
@@ -101,42 +103,55 @@ Every night (and on "Run now", a CSV upload, or saving a drawn trip):
 
 1. **Get trainlog's trips.** Logs in to trainlog and downloads the CSV export (the same as
    the export button). Skipped if no trainlog login is configured; then upload CSVs in the UI.
-2. **Sync trips** (`trip_sync.py`). New trips are converted (`converter.py`, ported from my
-   earlier `csv_to_dawarich.py` script) and sent to Dawarich's points API. Trips whose route or times
-   changed get their points deleted and sent again. Trips deleted in trainlog get their points
-   removed (only for complete exports, and at most 10 at once). Places (restaurant, POI,
-   accommodation), trips without exact times and future trips are not sent.
-   No Dawarich imports are used, so nothing is left behind when a trip is replaced.
-   Before a trip is sent, the accurate phone points recorded during it are kept to time it (see above).
-   Then the same for drawn trips: new and edited ones are sent, deleted ones removed.
-   Each point carries the trip's mode of transport (`MOTION_HINTS_BY_TRIP_TYPE`): walk, cycle
-   and car trips (and runs, which only drawn trips have) are set for sure; for bus, train, tram,
-   metro, ferry and flights Dawarich only accepts a hint and may still detect something else.
-   Wrong modes can be corrected in Dawarich's UI. Dawarich keeps those corrections when it
-   re-classifies a track, but not on "Recalculate tracks & stats": that deletes and rebuilds all
-   tracks of a year, corrections included.
-3. **Delete phone points during trips** (`phone_point_cleanup.py`). For trips sent or taken in
-   the last 30 days: every phone point inside the trip's time, plus those up to 3 minutes
-   before/after that lie within 50 m of the route, except those within 150 m of the departure or
-   arrival station (waiting or getting off: your walk ends or starts there). At the departure station
-   that includes trainlog's departure minute: the phone mostly records nothing while you wait, and its
-   next point as the ride moves off. Everything deleted is backed up to
-   `deleted-points/` first. Nothing is deleted for a trip if most of its phone points are over
-   1 km from the route (the trip's time in trainlog is probably wrong), or if a run would
-   delete more than `MAX_PHONE_POINTS_DELETED_PER_RUN` points. Accurate phone points that reached
-   Dawarich late are kept to time their trip first (see above). (These distances and times are the
-   defaults; they can be set in the `.env` file, see `.env.example`.)
-   For the same trips, once sent over an hour ago, it checks that Dawarich made a track from the
-   trip and cut the phone's track where the trip is. Dawarich only cuts the phone's track there if
-   the trip has a track; otherwise, after the phone points are deleted, the phone's track runs
-   in a straight line from where the trip starts to where it ends. If either went wrong, the trip's
-   points are sent again, once its points are over 6 hours old (then Dawarich builds tracks from them
-   in a backfill, like for any late points, without touching other tracks). If that doesn't help
-   either, the run warns. "Recalculate tracks & stats" in Dawarich fixes it too, but costs the
-   year's manual mode corrections.
-4. **Health checks** (`health_checks.py`) on the last 24 hours: app and Shortcut points use the
+2. **Work out what to send** (`trip_sync.py`). New and changed trips are converted (`converter.py`,
+   ported from my earlier `csv_to_dawarich.py` script). Places (restaurant, POI, accommodation), trips
+   without exact times and future trips are not sent. Trips missing from a complete export are marked as
+   gone but keep their points, because an export can be wrong and deleted phone points don't come back;
+   the trip's page offers to delete them. If more than 10 are missing at once, none are marked.
+   The accurate phone points recorded during a trip are kept to time it (see above).
+   Then the same for drawn trips: new and edited ones are to be sent, deleted ones are removed.
+3. **Delete the phone points during them, then send them** (`phone_point_cleanup.py`). In that order,
+   because Dawarich only cuts the phone's track where a trip is if the phone has no point during it, and
+   only when it builds the trip's track (checked with Dawarich 1.26.1; the Overview page says when yours
+   is another version). Deleted are every phone point inside a trip's time, plus those up to 3 minutes
+   before/after that lie within 50 m of the route, except those within 150 m of the departure station
+   before the trip starts or of the arrival station after it ends (your walk ends or starts there).
+   Everything deleted is backed up to `deleted-points/` first and recorded for the trip's page. Nothing
+   is deleted for a trip if most of its phone points are over 1 km from the route (the trip's time in
+   trainlog is probably wrong). If a run would delete more than `MAX_PHONE_POINTS_DELETED_PER_RUN`
+   points, none are, and the trips they were recorded during aren't sent. (These distances and times are
+   the defaults; they can be set in the `.env` file, see `.env.example`.)
+   Points are sent to Dawarich's points API; a changed trip gets its points deleted and sent again. No
+   Dawarich imports are used, so nothing is left behind when a trip is replaced. Each point carries the
+   trip's mode of transport (`MOTION_HINTS_BY_TRIP_TYPE`): walk, cycle and car trips (and runs, which
+   only drawn trips have) are set for sure; for bus, train, tram, metro, ferry and flights Dawarich only
+   accepts a hint and may still detect something else. Step 4 puts that right.
+   For trips sent or taken in the last 30 days, the same deletion happens again in every run, for points
+   that reached Dawarich late (accurate ones are kept to time their trip first). Once such a trip was sent
+   over an hour ago, the run also checks that Dawarich made a track from it and cut the phone's track
+   where it is. If not, the trip's points are sent again once, when they're over 6 hours old (then
+   Dawarich builds tracks from them in a backfill, like for any late points, without touching other
+   tracks). If that doesn't help either, the run warns. "Recalculate tracks & stats" in Dawarich fixes it
+   too, but costs the year's mode corrections on tracks only your phone recorded.
+   (Trips sent by earlier versions start at the first second of their departure minute and keep the
+   points at the departure stop from that minute. Where such a point left the phone's track running
+   straight across the trip, the trip is sent again, now starting after it.)
+4. **Set the trips' transport modes** (`transport_modes.py`; in the nightly run, "Run now" and uploads).
+   Each trip's track in Dawarich gets the mode of its type in trainlog, also where Dawarich detected
+   another. Trams, metros and funiculars become "train", as Dawarich has no closer mode; aerialways,
+   scooters, ski and "other" trips keep what it detects. Needs Dawarich 1.26 or newer. A trip just sent
+   has no track yet, so it gets its mode in the next of these runs.
+   **To choose another mode, correct it in Dawarich** as usual. That choice is kept for the trip and set
+   again after the trip is re-sent and after "Recalculate tracks & stats"; the trip's page says which mode
+   it has and why. Resetting a trip's mode to automatic is overwritten: pick a mode instead. Press "Run now"
+   before you recalculate, so your latest corrections are noted.
+   One mode per trip: correcting one part changes the whole trip in the next run. Only if you correct parts
+   to different modes do they stay, and after a re-send or recalculation the trip gets the one that covered
+   the most time. A new trip type in trainlog replaces your choice. Tracks only your phone recorded (not in
+   trainlog or drawn) are left alone, so recalculating loses their corrections.
+5. **Health checks** (`health_checks.py`) on the last 24 hours: app and Shortcut points use the
    same tracker id, and the Shortcut didn't go silent for more than an hour.
-5. **Email** if anything above produced a warning or error.
+6. **Email** if anything above produced a warning or error.
 
 ## Setup (Docker Compose)
 
@@ -178,7 +193,7 @@ two points at the same time and place), then deletes the original. Originals are
 docker compose exec dawarich-track-fixer python -m trackfixer fix-shortcut-tracker-ids \
   --tracker-id <the app's tracker id> --since 2025-01-01            # dry run: shows counts per month
 # ...same command with --apply to do it, then "Recalculate tracks & stats" in Dawarich
-# (that deletes the manual transport mode corrections of the years it rebuilds)
+# (that deletes the mode corrections of the years it rebuilds; trips get theirs back with the next run)
 ```
 
 ### Timing old trips with their phone points (once)
@@ -186,7 +201,7 @@ docker compose exec dawarich-track-fixer python -m trackfixer fix-shortcut-track
 Phone points the phone reports as inaccurate only time trips since they're kept for that (see "Timing
 trips with the phone's points"). For older trips, they were deleted from Dawarich and are only in
 `deleted-points/`. This keeps those recorded during each trip as its phone fixes, so the next run converts
-the trip and sends it again (which loses its transport mode corrections in Dawarich). Running it again is
+the trip and sends it again (its transport mode is set again by the run after that). Running it again is
 harmless.
 
 ```sh

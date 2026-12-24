@@ -14,6 +14,8 @@ import math
 from .config import tuning_number
 
 TRAINLOG_TRACKER_PREFIX = "trainlog-"
+# Points of trips imported before this app existed. They duplicate the trips this app sends.
+OLD_TRAINLOG_IMPORT_TRACKER_ID = "trainlog-csv"
 
 # Trips drawn on a map in this app (see drawn_trips.py) have uids like "drawn-3" and tracker ids
 # like "trackfixer-drawn-3". trainlog's uids are numbers, so they never clash.
@@ -26,13 +28,14 @@ TIME_BUFFER_SECONDS = tuning_number("PHONE_POINTS_TIME_BUFFER_MINUTES", 3) * 60
 MAX_DISTANCE_FROM_ROUTE_METERS = tuning_number("PHONE_POINTS_MAX_DISTANCE_FROM_ROUTE_METERS", 50)
 
 # ...except at the station itself: a point there before departure or after arrival is you
-# waiting or getting off. It's where your walk to or from the station starts, so it stays, even
-# inside the trip's time. (Platforms are long, and the station's position in trainlog is just one
-# spot of it.)
+# waiting or getting off. It's where your walk to or from the station starts or ends, so it stays.
+# (Platforms are long, and the station's position in trainlog is just one spot of it.)
+# During the trip's time nothing stays: Dawarich only cuts the phone's track where the trip is if the
+# phone has no point then. (A trip boarded at a stop starts after your last point there, see
+# phone_anchors.departure_wait.)
 STATION_RADIUS_METERS = tuning_number("STATION_RADIUS_METERS", 150)
-# trainlog only has the departure's minute, and the trip starts at its first second. The phone mostly
-# records nothing while you wait, and its next point when the ride moves off, in that minute: at the
-# station, it's still where your walk ends, as a point there just after the arrival minute began is.
+# Trips sent by earlier versions started at the first second of their departure minute, and points at
+# the departure station stayed during that minute. They still do (keep_departure_minute).
 DEPARTURE_MINUTE_SECONDS = 59
 
 # If most phone points recorded during a trip are this far from its route, the trip's
@@ -58,15 +61,17 @@ def is_trip_point(point):
     return (point.get("tracker_id") or "").startswith((TRAINLOG_TRACKER_PREFIX, DRAWN_TRIP_TRACKER_PREFIX))
 
 
-def phone_points_during_trip(route, points_around_trip):
+def phone_points_during_trip(route, points_around_trip, keep_departure_minute=False):
     """Phone points recorded while riding: all of them inside the trip's time, plus
-    those just before or after it that lie on the route, except at the station."""
+    those just before or after it that lie on the route, except at the station.
+    keep_departure_minute: for a trip sent before, don't count points at the departure station
+    recorded in its first minute (see DEPARTURE_MINUTE_SECONDS)."""
     trip_start = route[0]["timestamp"]
     trip_end = route[-1]["timestamp"]
 
     found = []
     for point in points_around_trip:
-        if is_trip_point(point) or at_station(point, route):
+        if is_trip_point(point) or at_station(point, route, keep_departure_minute):
             continue
         inside_trip_time = trip_start <= point["timestamp"] <= trip_end
         inside_buffer_time = trip_start - TIME_BUFFER_SECONDS <= point["timestamp"] <= trip_end + TIME_BUFFER_SECONDS
@@ -77,10 +82,10 @@ def phone_points_during_trip(route, points_around_trip):
     return found
 
 
-def at_station(point, route):
-    """Is it at the departure station before the ride left (until its departure minute is over),
-    or at the arrival station after the ride arrived?"""
-    if point["timestamp"] <= route[0]["timestamp"] + DEPARTURE_MINUTE_SECONDS:
+def at_station(point, route, keep_departure_minute=False):
+    """Is it at the departure station before the ride left, or at the arrival station after it arrived?"""
+    left = route[0]["timestamp"] + (DEPARTURE_MINUTE_SECONDS + 1 if keep_departure_minute else 0)
+    if point["timestamp"] < left:
         station = route[0]
     elif point["timestamp"] > route[-1]["timestamp"]:
         station = route[-1]

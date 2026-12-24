@@ -16,7 +16,7 @@ from datetime import datetime
 import waitress
 
 from . import database, runner, scheduler, web
-from .backed_up_phone_fixes import phone_fixes_from_backups
+from .backed_up_phone_fixes import phone_fixes_from_backups, record_deleted_points_from_backups
 from .config import load_settings
 from .dawarich import DawarichClient
 from .shortcut_tracker_ids import fix_shortcut_tracker_ids
@@ -51,6 +51,7 @@ def main():
     if arguments.command == "phone-fixes-from-backups":
         phone_fixes_from_backups(settings, arguments.apply)
         return
+    record_deleted_points_from_backups(settings)
     if arguments.command == "run":
         runner.run(settings, runner.MANUAL)
         return

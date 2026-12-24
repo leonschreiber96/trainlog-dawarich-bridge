@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 from . import database
 from .converter import decode_path, distance_meters, encode_path
-from .trip_sync import remove_deleted_trip, sync_trip, trip_fingerprint
+from .trip_sync import plan_trip, remove_deleted_trip, trip_fingerprint
 
 # What a drawn trip can be (keys are trip types as in trainlog, see trip_sync.MOTION_HINTS_BY_TRIP_TYPE),
 # and the profile of routing.openstreetmap.de the map uses to follow roads and paths for it.
@@ -39,19 +39,16 @@ MAX_DRAWN_VERTICES = 50_000
 MAX_IGNORED_PHONE_FIXES = 100_000
 
 
-def sync_drawn_trips(dawarich, log):
-    """Send new and changed drawn trips to Dawarich, and remove deleted ones."""
+def plan_drawn_trips(dawarich, log):
+    """The new and changed drawn trips, ready to send. Deleted ones are removed from Dawarich."""
     rows = database.drawn_trip_rows()
-    trips_sent_before = log.trips_sent
-    for row in rows:
-        sync_trip(row, dawarich, log)
-    if log.trips_sent > trips_sent_before:
-        log.info(f"{log.trips_sent - trips_sent_before} drawn trip(s) were new or changed and sent to Dawarich.")
+    planned = [plan_trip(row, dawarich, log) for row in rows]
 
     drawn_trip_uids = {row["uid"] for row in rows}
     for trip in database.drawn_trips_not_removed():
         if trip["uid"] not in drawn_trip_uids:
             remove_deleted_trip(trip, dawarich, log)
+    return [trip for trip in planned if trip]
 
 
 # --- The form ------------------------------------------------------------------------
@@ -223,6 +220,7 @@ def drawn_trips_for_list():
         )
         entries.append({
             "id": drawn_trip["id"],
+            "uid": row["uid"],
             "type": DRAWN_TRIP_TYPES.get(row["type"], {}).get("label", row["type"]),
             "origin": row["origin_station"],
             "destination": row["destination_station"],

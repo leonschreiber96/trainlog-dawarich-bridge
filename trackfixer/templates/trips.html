@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import tip, trip_badge %}
 {% block title %}Trips · Track fixer{% endblock %}
 {% block content %}
 <div class="filters">
@@ -12,19 +13,17 @@
 <div class="table-wrapper">
 <table>
   <tr>
-    <th>Start</th><th>Type</th><th>Route</th><th>Status</th>
-    <th class="number">Points</th><th class="number">Phone points deleted</th><th>Sent</th><th>Notes</th>
+    <th class="wide-only">Start</th><th>Trip</th>
+    <th>Status {{ tip("tip-status", status_help) }}</th>
+    <th class="number">Deleted {{ tip("tip-deleted", "Phone points recorded during the trip that were deleted from Dawarich, so the phone's track doesn't run alongside the trip. Open a trip to see them.") }}</th>
   </tr>
   {% for trip in trips %}
   <tr>
-    <td class="nowrap">{{ trip.start_datetime[:16] if trip.start_datetime and trip.start_datetime|length > 2 else "" }}</td>
-    <td>{{ trip.trip_type }}</td>
-    <td>{% if drawn_trip_id_of(trip.uid) is not none and trip.status != "removed" %}<a href="{{ url_for('edit_drawn_trip', drawn_trip_id=drawn_trip_id_of(trip.uid)) }}">{{ trip.origin }} → {{ trip.destination }}</a> <span class="muted">(drawn)</span>{% else %}<a href="{{ url_for('trip_details', uid=trip.uid) }}">{{ trip.origin }} → {{ trip.destination }}</a>{% endif %}</td>
-    <td><span class="badge {{ trip.status }}">{{ trip_status_labels.get(trip.status, trip.status) }}</span></td>
-    <td class="number">{{ trip.sent_point_count or "" }}</td>
-    <td class="number">{{ trip.phone_points_deleted or "" }}</td>
-    <td class="nowrap">{{ trip.sent_at | local_time }}</td>
-    <td class="muted">{{ trip.status_detail }}</td>
+    <td class="date wide-only">{{ trip.start_datetime[:16] if trip.start_datetime and trip.start_datetime|length > 2 else "" }}</td>
+    <td><a href="{{ url_for('trip_details', uid=trip.uid) }}">{{ trip.origin }} → {{ trip.destination }}</a>
+      <span class="sub"><span class="only-narrow">{{ trip.start_datetime[:16] if trip.start_datetime and trip.start_datetime|length > 2 else "" }} · </span>{{ trip.trip_type }}{% if drawn_trip_id_of(trip.uid) is not none %}, drawn{% if trip.status != "removed" %} (<a href="{{ url_for('edit_drawn_trip', drawn_trip_id=drawn_trip_id_of(trip.uid)) }}">edit</a>){% endif %}{% endif %}{% if trip.status_detail %} · {{ trip.status_detail }}{% endif %}</span></td>
+    <td>{{ trip_badge(trip) }}</td>
+    <td class="number">{{ deleted_counts.get(trip.uid) or trip.phone_points_deleted or "" }}</td>
   </tr>
   {% endfor %}
 </table>

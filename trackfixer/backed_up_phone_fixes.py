@@ -12,10 +12,80 @@ is harmless: fixes already kept are skipped.
 
 import bisect
 import json
+import logging
+import math
+from datetime import datetime
 
 from . import database, phone_anchors
 from .converter import trip_time_range
-from .trip_sync import describe_stored_trip
+from .phone_points import TIME_BUFFER_SECONDS, phone_points_during_trip
+from .trip_sync import describe_stored_trip, route_of_trip
+
+logger = logging.getLogger("trackfixer")
+
+DELETED_POINTS_IMPORTED = "deleted points imported from backups"
+
+
+def record_deleted_points_from_backups(settings):
+    """Once, after the update that started recording deleted points: record those of earlier runs, from their
+    backups, so the trip pages show them. Changes nothing else: no trip is sent again because of it.
+    Never stops the app from starting: if it fails, the next start tries again."""
+    if database.get_state(DELETED_POINTS_IMPORTED):
+        return
+    try:
+        database.record_deleted_points(trips_of_deleted_points(points_in_run_backups(settings)))
+        database.set_state(DELETED_POINTS_IMPORTED, database.now_iso())
+    except Exception:
+        logger.exception("Couldn't record the deleted points of earlier runs from their backups")
+
+
+def points_in_run_backups(settings):
+    """(point, when it was deleted), in time order."""
+    points = []
+    # Only the runs' backups: the others hold points that were changed, not deleted.
+    for backup_file in sorted(settings.deleted_points_directory.glob("*_run-*.json")):
+        try:
+            deleted_at = datetime.strptime(backup_file.name.split("_run-")[0], "%Y-%m-%d_%H-%M-%S")
+            backed_up = json.loads(backup_file.read_text())
+            points += [(point, deleted_at.astimezone().isoformat(timespec="seconds"))
+                       for point in backed_up if has_time_and_place(point)]
+        except (OSError, ValueError, TypeError) as error:
+            logger.warning("Skipped the backup %s: %s", backup_file.name, error)
+
+    return sorted(points, key=lambda entry: entry[0]["timestamp"])
+
+
+def has_time_and_place(point):
+    try:
+        return isinstance(point["timestamp"], (int, float)) and all(
+            math.isfinite(float(point[key])) for key in ("latitude", "longitude"))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def trips_of_deleted_points(points):
+    """(trip uid, point, when deleted) for the backed-up points that a trip now in Dawarich had deleted. The
+    backups don't say which: it's the trip it was recorded during, or else one it was close to. Points at the
+    departure stop in the departure minute are left out: an earlier version moved those."""
+    timestamps = [point["timestamp"] for point, _ in points]
+    found = {}  # index in points -> (trip uid, inside the trip's time)
+    for trip in database.all_trips():
+        if not trip["sent_fingerprint"]:
+            continue
+        try:
+            route, _ = route_of_trip(json.loads(trip["csv_row"]), database.sent_exact_anchors(trip))
+        except ValueError:
+            continue
+        start, end = route[0]["timestamp"], route[-1]["timestamp"]
+        for index in range(bisect.bisect_left(timestamps, start - TIME_BUFFER_SECONDS),
+                           bisect.bisect_right(timestamps, end + TIME_BUFFER_SECONDS)):
+            point = points[index][0]
+            if not phone_points_during_trip(route, [point], keep_departure_minute=True):
+                continue
+            inside = start <= point["timestamp"] <= end
+            if index not in found or (inside and not found[index][1]):
+                found[index] = (trip["uid"], inside)
+    return [(uid, *points[index]) for index, (uid, _) in sorted(found.items())]
 
 
 def phone_fixes_from_backups(settings, apply):

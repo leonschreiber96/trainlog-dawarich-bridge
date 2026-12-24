@@ -6,15 +6,15 @@ from datetime import datetime
 
 from trackfixer import database, runner
 from trackfixer.converter import convert_trip, decode_path, distance_meters
-from trackfixer.drawn_trips import MAX_VERTEX_SPACING_METERS, sync_drawn_trips, trip_from_form
-from trackfixer.phone_point_cleanup import remove_phone_points_during_trips
+from trackfixer.drawn_trips import MAX_VERTEX_SPACING_METERS, trip_from_form
+from trackfixer.phone_point_cleanup import update_dawarich
 from trackfixer.phone_points import distance_to_route_meters, is_trip_point
 from trackfixer.run_log import RunLog
-from trackfixer.trip_sync import route_of_trip, sync_trips, trip_fingerprint
+from trackfixer.trip_sync import route_of_trip, trip_fingerprint
 from trackfixer.web import create_app
 
 from .helpers import (BERLIN, HOME, FakeDawarich, example_bus_trip_row, example_day_points,
-                      meters_to_latitude_longitude, temporary_settings)
+                      meters_to_latitude_longitude, sync_drawn_trips, sync_trips, temporary_settings)
 
 DRAWN_TRACKER_ID = "trackfixer-drawn-1"
 
@@ -160,7 +160,6 @@ class DrawnTripSyncTest(unittest.TestCase):
         sync_drawn_trips(self.dawarich, log)
 
         self.assertEqual(log.trips_sent, 1)
-        self.assertEqual(log.trips_resent_after_app_update, 1)
 
     def test_a_complete_trainlog_export_leaves_drawn_trips_alone(self):
         save_walk()
@@ -200,9 +199,8 @@ class DrawnTripSyncTest(unittest.TestCase):
     def test_phone_points_during_it_are_deleted(self):
         dawarich = FakeDawarich(example_day_points())
         save_walk()
-        sync_drawn_trips(dawarich, new_run_log())
         log = new_run_log()
-        remove_phone_points_during_trips(dawarich, self.settings, log)
+        sync_drawn_trips(dawarich, log)
 
         start, end = berlin_timestamp(12, 5), berlin_timestamp(12, 15, 30)
         phone_points_left = [point for point in dawarich.points if not is_trip_point(point)
@@ -261,9 +259,9 @@ class DrawnTripPagesTest(unittest.TestCase):
     def test_the_map_gets_dawarichs_points_of_the_day(self):
         dawarich = FakeDawarich(example_day_points())
         with unittest.mock.patch("trackfixer.web.DawarichClient", return_value=dawarich):
-            response = self.client.get(f"/drawn-trips/dawarich-points?start={berlin_timestamp(12, 0)}"
+            response = self.client.get(f"/dawarich-points?start={berlin_timestamp(12, 0)}"
                                        f"&end={berlin_timestamp(13, 0)}")
-            too_long = self.client.get(f"/drawn-trips/dawarich-points?start=0&end={berlin_timestamp(13, 0)}")
+            too_long = self.client.get(f"/dawarich-points?start=0&end={berlin_timestamp(13, 0)}")
 
         points = response.get_json()
         self.assertEqual(len(points), len(dawarich.get_points(berlin_timestamp(12, 0), berlin_timestamp(13, 0))))
@@ -292,11 +290,60 @@ class DrawnTripPagesTest(unittest.TestCase):
         dawarich = FakeDawarich(example_day_points())
         self.client.post("/drawn-trips/new", data=walk_form())
         sync_drawn_trips(dawarich, new_run_log())
-        remove_phone_points_during_trips(dawarich, self.settings, new_run_log())
+        update_dawarich(dawarich, self.settings, new_run_log())
 
         with unittest.mock.patch("trackfixer.web.DawarichClient", return_value=dawarich):
             response = self.client.post("/drawn-trips/phone-anchors", data=dict(walk_form(), drawn_trip_id="1"))
         self.assertIn("used", {fix["status"] for fix in response.get_json()["fixes"]})
+
+    def preview(self, dawarich, **changes):
+        with unittest.mock.patch("trackfixer.web.DawarichClient", return_value=dawarich):
+            response = self.client.post("/drawn-trips/phone-anchors", data=walk_form(**changes))
+        return response.get_json()
+
+    def test_the_map_shows_what_saving_would_delete(self):
+        dawarich = FakeDawarich(example_day_points())
+        preview = self.preview(dawarich)
+        self.client.post("/drawn-trips/new", data=walk_form())
+        sync_drawn_trips(dawarich, new_run_log())
+
+        deleted = [point["timestamp"] for point in database.deleted_points("drawn-1")]
+        self.assertTrue(deleted)
+        self.assertEqual(sorted(point["timestamp"] for point in preview["doomed"]), deleted)
+        self.assertFalse(preview["time_looks_wrong"])
+        # The editor gets them back, to show them on the map.
+        page = self.client.get("/drawn-trips/1").get_data(as_text=True)
+        for timestamp in deleted:
+            self.assertIn(f'"timestamp": {timestamp}', page)
+
+    def test_nothing_would_be_deleted_if_the_time_looks_wrong(self):
+        points = example_day_points()
+        for point in points:
+            point["latitude"] = str(float(point["latitude"]) + 0.1)  # the phone was 11 km away
+
+        preview = self.preview(FakeDawarich(points))
+
+        # Nor would any of them time the trip.
+        self.assertEqual((preview["doomed"], preview["fixes"], preview["time_looks_wrong"]), ([], [], True))
+
+    def test_of_two_points_in_one_second_only_the_one_that_would_be_deleted_is_named(self):
+        # A minute after the walk, far from where it ended: one point on its route, one well off it.
+        when = berlin_timestamp(12, 16, 30)
+        positions = [meters_to_latitude_longitude((40, -350)), meters_to_latitude_longitude((400, -350))]
+        points = [{"id": number, "timestamp": when, "tracker_id": "app", "accuracy": 8,
+                   "latitude": str(latitude), "longitude": str(longitude)}
+                  for number, (latitude, longitude) in enumerate(positions, 9001)]
+
+        preview = self.preview(FakeDawarich(points))
+
+        self.assertEqual(preview["doomed"],
+                         [{"timestamp": when, "latitude": positions[0][0], "longitude": positions[0][1]}])
+
+    def test_nothing_would_be_deleted_before_the_trip_is_over(self):
+        with unittest.mock.patch("trackfixer.trip_sync.time.time", return_value=berlin_timestamp(12, 10)):
+            preview = self.preview(FakeDawarich(example_day_points()))
+
+        self.assertEqual((preview["doomed"], preview["not_sent"]), ([], "Will be sent once the trip is over."))
 
     def test_the_trip_list_links_drawn_trips_to_their_editor(self):
         self.client.post("/drawn-trips/new", data=walk_form())

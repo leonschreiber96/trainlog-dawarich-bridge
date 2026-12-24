@@ -4,18 +4,24 @@ Each trip's points go to Dawarich as their own tracker, "trainlog-<trip uid>", s
 Dawarich makes a separate track per trip, even for tight connections. No Dawarich
 imports are used: a trip whose route or times change in trainlog gets its points
 deleted and sent again, without leaving empty imports behind.
+
+This module plans what to send (PlannedTrip) and sends it. In between, the phone
+points recorded during the planned trips are deleted (phone_point_cleanup.update_dawarich):
+Dawarich only cuts the phone's track where a trip is if they're gone before it arrives.
 """
 
 import hashlib
 import json
 import time
+from typing import NamedTuple
 
-from . import database, phone_anchors
+from . import database, phone_anchors, transport_modes
 from .config import tuning_number
 from .converter import (CHECKPOINT_INTERVAL_SECONDS, SIMPLIFY_TOLERANCE_METERS, convert_trip, fastest_section_kmh,
                         parse_utc_timestamp, trip_time_range)
-from .phone_points import (TIME_BUFFER_SECONDS, is_drawn_trip, phone_points_during_trip, tracker_id_for_trip,
-                           trip_time_looks_wrong)
+from .dawarich import DawarichError
+from .phone_points import (OLD_TRAINLOG_IMPORT_TRACKER_ID, TIME_BUFFER_SECONDS, is_drawn_trip,
+                           phone_points_during_trip, tracker_id_for_trip, trip_time_looks_wrong)
 
 NOT_A_JOURNEY_TYPES = {"accommodation", "restaurant", "poi"}
 
@@ -59,74 +65,145 @@ PHONE_ANCHOR_VERSION = 4
 MAX_TRIPS_REMOVED_PER_RUN = tuning_number("MAX_TRIPS_REMOVED_PER_RUN", 10)
 
 
-def sync_trips(rows, is_complete_export, dawarich, log):
-    """Send new and changed trips to Dawarich. If the CSV holds all trips, also remove
-    trips from Dawarich that were deleted in trainlog."""
+class PlannedTrip(NamedTuple):
+    """A new or changed trip, ready to be sent once the phone points during it are gone."""
+    row: dict
+    sent_before: object  # the stored trip whose points it replaces, or None
+    route: list
+    exact_anchors: list
+    notes: str
+    fingerprint: str
+    fastest_kmh: float
+    new_fixes: list  # phone fixes found around it, not stored yet
+    phone_points: list  # to delete before it's sent
+    why_replaced: str  # for the run log; empty if only this app changed
+    old_imports_nearby: bool
+
+
+def plan_trips(rows, is_complete_export, dawarich, log):
+    """The new and changed trips of a trainlog export, ready to send. If the CSV holds all trips, also
+    mark those that are gone from trainlog."""
     trip_uids_in_export = set()
-    trips_sent_before = log.trips_sent
+    planned = []
     for row in rows:
         row["uid"] = (row.get("uid") or "").strip()
         if not row["uid"]:
             log.warning("A row of the trainlog CSV has no uid and was skipped.")
             continue
         trip_uids_in_export.add(row["uid"])
-        sync_trip(row, dawarich, log)
+        planned.append(plan_trip(row, dawarich, log))
+    planned = [trip for trip in planned if trip]
 
-    log.info(f"The trainlog CSV has {len(trip_uids_in_export)} trips; "
-             f"{log.trips_sent - trips_sent_before} were new or changed and sent to Dawarich.")
-    if log.trips_resent_after_app_update:
-        log.info(f"{log.trips_resent_after_app_update} of them didn't change in trainlog, but were sent again "
-                 "because this app now converts or sends trips differently (after an update of the app).")
+    log.info(f"The trainlog CSV has {len(trip_uids_in_export)} trips; {len(planned)} to send.")
     if is_complete_export:
-        remove_trips_deleted_in_trainlog(trip_uids_in_export, dawarich, log)
+        mark_trips_gone_from_trainlog(trip_uids_in_export, log)
+    return planned
 
 
-def sync_trip(row, dawarich, log, because=None):
-    """Send a trip if it's new or changed. `because`: why it changed, if not in trainlog or the app."""
-    uid = row["uid"]
+def plan_trip(row, dawarich, log):
+    """The trip as a PlannedTrip if it's new or changed, otherwise None."""
     row = with_ignored_phone_fixes(row)
+    stored_trip = database.get_trip(row["uid"])
     fingerprint = trip_fingerprint(row)
-    stored_trip = database.get_trip(uid)
+    if is_gone_with_points(stored_trip) and stored_trip["sent_fingerprint"] == fingerprint:
+        database.save_trip(row, fingerprint, database.IN_DAWARICH, "Back in trainlog.")
+        log.info(f"{describe_csv_row(row)} is back in trainlog; its points were still in Dawarich.", row["uid"])
+        return None
     if is_up_to_date(stored_trip, fingerprint):
-        return
+        return None
+    return plan_sending(row, stored_trip, dawarich, log)
 
-    if stored_trip is not None and stored_trip["sent_fingerprint"]:
-        remove_trip_points(stored_trip, dawarich)
-        changed_columns = [column for column in FINGERPRINT_COLUMNS + ("ignored_phone_fixes",)
-                           if json.loads(stored_trip["csv_row"]).get(column, "") != row.get(column, "")]
-        if changed_columns == ["ignored_phone_fixes"] and not is_drawn_trip(uid):
-            log.info(f"Phone points to ignore were chosen on the trip page of {describe_csv_row(row)}; "
-                     "its points are replaced.", uid)
-        elif changed_columns:
-            log.info(f"{describe_csv_row(row)} changed {where_trip_is_kept(uid)} ({', '.join(changed_columns)}); "
-                     "its points are replaced.", uid)
-        elif because:
-            log.info(f"{because}; the points of {describe_csv_row(row)} are replaced.", uid)
-        else:
-            log.trips_resent_after_app_update += 1
+
+def plan_stored_trip(uid, dawarich, log):
+    """A trainlog trip as it was in the last export, planned if it changed, e.g. after phone points were
+    ignored on its page. As a list: empty if there's nothing to send."""
+    trip = database.get_trip(uid)
+    if trip is None or trip["status"] in (database.REMOVED, database.SKIPPED, database.PLANNED):
+        return []
+    planned = plan_trip(json.loads(trip["csv_row"]), dawarich, log)
+    return [planned] if planned else []
+
+
+def plan_sending(row, stored_trip, dawarich, log, because=None):
+    """Convert a trip and find the phone points that must be gone before it's sent. because: why it's sent
+    again, if not for a change in trainlog or the app. None if it isn't to be sent: then that's recorded,
+    and points sent for it before are removed."""
+    uid = row["uid"]
+    sent_before = stored_trip if stored_trip is not None and stored_trip["sent_fingerprint"] else None
 
     status, reason = reason_not_to_send(row)
     if status:
-        database.save_trip(row, fingerprint, status, reason)
-        return
+        if sent_before and not remove_points_unless_refused(sent_before, dawarich, log):
+            return None
+        database.save_trip(row, trip_fingerprint(row), status, reason)
+        return None
 
     try:
-        collect_phone_fixes(row, dawarich)
-        exact_anchors, anchor_notes = exact_anchors_for(row)
+        nominal_route, _ = route_of_trip(row)  # without phone fixes
+        start, end = trip_time_range(row)
+        points_around = dawarich.get_points(start - TIME_BUFFER_SECONDS, end + TIME_BUFFER_SECONDS)
+        recorded = phone_points_during_trip(nominal_route, points_around)
+        time_looks_wrong = trip_time_looks_wrong(nominal_route, recorded)
+        fixes, new_fixes = with_fixes_from(row, [] if time_looks_wrong else recorded)
+        exact_anchors, anchor_notes = exact_anchors_for(row, fixes)
         route, converter_warnings = route_of_trip(row, exact_anchors)
         fastest_kmh = fastest_section_kmh(row, exact_anchors)
     except ValueError as error:
-        database.save_trip(row, fingerprint, database.FAILED, str(error))
+        if sent_before and not remove_points_unless_refused(sent_before, dawarich, log):
+            return None
+        database.save_trip(row, trip_fingerprint(row), database.FAILED, str(error))
         log.warning(f"Couldn't convert {describe_csv_row(row)}: {error}", uid)
-        return
+        return None
 
-    fingerprint = trip_fingerprint(row)  # with the phone fixes just collected
-    send_trip_points(row, route, dawarich)
-    database.save_trip(row, fingerprint, database.IN_DAWARICH, "; ".join(anchor_notes + converter_warnings))
-    database.record_trip_sent(uid, fingerprint, route[0]["timestamp"], route[-1]["timestamp"], len(route),
-                              exact_anchors)
+    if time_looks_wrong:
+        warn_time_looks_wrong(describe_csv_row(row), uid, log)
+    return PlannedTrip(
+        row=row, sent_before=sent_before, route=route, exact_anchors=exact_anchors,
+        notes="; ".join(anchor_notes + converter_warnings), fingerprint=trip_fingerprint(row, fixes),
+        fastest_kmh=fastest_kmh, new_fixes=new_fixes,
+        phone_points=[] if time_looks_wrong else phone_points_during_trip(route, points_around),
+        why_replaced=why_replaced(row, sent_before, because) if sent_before else "",
+        old_imports_nearby=any(point.get("tracker_id") == OLD_TRAINLOG_IMPORT_TRACKER_ID for point in points_around),
+    )
+
+
+def why_replaced(row, sent_before, because):
+    """For the run log, why points already in Dawarich are replaced; empty if only this app changed."""
+    uid = row["uid"]
+    stored_row = json.loads(sent_before["csv_row"])
+    changed_columns = [column for column in FINGERPRINT_COLUMNS + ("ignored_phone_fixes",)
+                       if stored_row.get(column, "") != row.get(column, "")]
+    if changed_columns == ["ignored_phone_fixes"] and not is_drawn_trip(uid):
+        return f"Phone points to ignore were chosen on the trip page of {describe_csv_row(row)}; its points are replaced."
+    if changed_columns:
+        return (f"{describe_csv_row(row)} changed {where_trip_is_kept(uid)} ({', '.join(changed_columns)}); "
+                "its points are replaced.")
+    if because:
+        return f"{because}; the points of {describe_csv_row(row)} are replaced."
+    return ""
+
+
+def send_trip(planned, dawarich, log):
+    """Send a planned trip, replacing what was sent for it before. Its phone points must be gone already."""
+    row, uid = planned.row, planned.row["uid"]
+    if planned.sent_before is not None:
+        remove_trip_points(planned.sent_before, dawarich)
+        if planned.why_replaced:
+            log.info(planned.why_replaced, uid)
+    send_trip_points(row, planned.route, dawarich)
+    database.save_trip(row, planned.fingerprint, database.IN_DAWARICH, planned.notes)
+    database.record_trip_sent(uid, planned.fingerprint, planned.route[0]["timestamp"], planned.route[-1]["timestamp"],
+                              len(planned.route), planned.exact_anchors)
     log.trips_sent += 1
-    warn_if_too_fast(row, fastest_kmh, len(exact_anchors), log)
+    warn_if_too_fast(row, planned.fastest_kmh, len(planned.exact_anchors), log)
+
+
+def warn_time_looks_wrong(trip_name, uid, log):
+    log.warning(
+        f"Most phone points recorded during {trip_name} were more than 1 km from its route, so its time "
+        f"{where_trip_is_kept(uid)} is probably wrong. No phone points were deleted for it.",
+        uid,
+    )
 
 
 def warn_if_too_fast(row, fastest_kmh, phone_point_count, log):
@@ -136,8 +213,8 @@ def warn_if_too_fast(row, fastest_kmh, phone_point_count, log):
     if top_kmh is None or fastest_kmh <= top_kmh:
         return
     if phone_point_count:
-        hint = (f"It's timed with {phone_point_count} phone point(s): if one of them is wrong, ignore it on the "
-                "trip's page.")
+        hint = (f"It's timed with {phone_point_count} phone point(s): if one of them is wrong, leave it out on "
+                "the trip's page.")
     else:
         hint = f"It's not timed with phone points, so a time {where_trip_is_kept(row['uid'])} is probably wrong."
     log.warning(f"{describe_csv_row(row)} goes {fastest_kmh:.0f} km/h somewhere, faster than a {row.get('type')} "
@@ -156,38 +233,37 @@ def with_ignored_phone_fixes(row):
     return row
 
 
-def sync_stored_trip(uid, dawarich, log):
-    """Send a trainlog trip again as it was in the last export, e.g. after phone points were ignored on its page."""
-    trip = database.get_trip(uid)
-    if trip is None or trip["status"] in (database.REMOVED, database.SKIPPED, database.PLANNED):
-        return
-    sync_trip(json.loads(trip["csv_row"]), dawarich, log)
-
-
-def collect_phone_fixes(row, dawarich):
-    """Keep the accurate phone points recorded during the trip as its phone fixes, before they're
-    deleted (see phone_anchors.py). Not if the trip's time looks wrong. Returns how many were new."""
+def with_fixes_from(row, phone_points):
+    """(The trip's phone fixes including those among these phone points, the ones not stored yet).
+    Accurate app points recorded during a trip time it (see phone_anchors.py), and are kept as its
+    phone fixes, since they're deleted from Dawarich."""
+    stored = database.phone_fixes(row["uid"])
     if row.get("type") in phone_anchors.TRIP_TYPES_WITHOUT_PHONE_ANCHORS:
-        return 0
-    route, _ = route_of_trip(row)
+        return stored, []
     start, end = trip_time_range(row)
-    points_around_trip = dawarich.get_points(start - TIME_BUFFER_SECONDS, end + TIME_BUFFER_SECONDS)
-    found = phone_points_during_trip(route, points_around_trip)
-    if trip_time_looks_wrong(route, found):
-        return 0
-    return database.add_phone_fixes(row["uid"], phone_anchors.fixes_from_points(found, start, end))
+    known = {fix["timestamp"] for fix in stored}
+    new = {}
+    for fix in phone_anchors.fixes_from_points(phone_points, start, end):
+        if fix["timestamp"] not in known:
+            new.setdefault(fix["timestamp"], fix)
+    return sorted(stored + list(new.values()), key=lambda fix: fix["timestamp"]), list(new.values())
 
 
-def exact_anchors_for(row):
-    """(exact anchors from the trip's phone fixes, notes about them for the trip's status).
-    Raises ValueError if the trip can't be converted."""
-    fixes = database.phone_fixes(row["uid"])
+def exact_anchors_for(row, fixes=None):
+    """(exact anchors from the trip's phone fixes (those stored, unless given), notes about them for the
+    trip's status). Raises ValueError if the trip can't be converted."""
+    if fixes is None:
+        fixes = database.phone_fixes(row["uid"])
     if not fixes:
         return [], []
     exact_anchors, statuses = phone_anchors.assess_phone_fixes(row, fixes)
     notes = []
-    if exact_anchors:
-        notes.append(f"Timed with {len(exact_anchors)} phone point(s)")
+    waited_until = [timestamp for timestamp, meters in exact_anchors if meters == 0]
+    if waited_until:
+        notes.append(f"Starts after your last phone point at the departure stop "
+                     f"({time.strftime('%H:%M:%S', time.localtime(waited_until[0]))})")
+    if len(exact_anchors) > len(waited_until):
+        notes.append(f"Timed with {len(exact_anchors) - len(waited_until)} phone point(s)")
     contradicting = sum(status == phone_anchors.CONTRADICTS_STOP for status in statuses.values())
     if contradicting:
         notes.append(f"{contradicting} phone point(s) contradicted trainlog's realtime stop times and weren't used")
@@ -234,27 +310,53 @@ def reason_not_to_send(row):
     return None, ""
 
 
-def remove_trips_deleted_in_trainlog(trip_uids_in_export, dawarich, log):
-    deleted_trips = [trip for trip in database.trainlog_trips_not_removed() if trip["uid"] not in trip_uids_in_export]
-    if not deleted_trips:
+def mark_trips_gone_from_trainlog(trip_uids_in_export, log):
+    """Trips missing from a complete export keep their points in Dawarich: an export can be wrong, and the
+    phone points deleted for a trip don't come back. The trip's page offers to delete them."""
+    gone_trips = [trip for trip in database.trainlog_trips_not_removed() if trip["uid"] not in trip_uids_in_export]
+    if not gone_trips:
         return
-    if len(deleted_trips) > MAX_TRIPS_REMOVED_PER_RUN:
+    if len(gone_trips) > MAX_TRIPS_REMOVED_PER_RUN:
         log.warning(
-            f"{len(deleted_trips)} known trips are missing from the trainlog export. That's more than "
-            f"{MAX_TRIPS_REMOVED_PER_RUN} at once, so none were removed from Dawarich, in case the export "
+            f"{len(gone_trips)} known trips are missing from the trainlog export. That's more than "
+            f"{MAX_TRIPS_REMOVED_PER_RUN} at once, so none were marked as deleted, in case the export "
             "was incomplete. If you really deleted them in trainlog, raise MAX_TRIPS_REMOVED_PER_RUN "
             "in the .env file for one run (then `docker compose up -d`)."
         )
         return
 
-    for trip in deleted_trips:
-        remove_deleted_trip(trip, dawarich, log)
+    for trip in gone_trips:
+        if trip["sent_fingerprint"]:
+            database.set_trip_status(trip["uid"], database.REMOVED,
+                                     "Gone from trainlog. Its points are still in Dawarich.")
+            log.warning(f"{describe_stored_trip(trip)} is gone from trainlog. Its points are still in Dawarich: "
+                        "if you deleted the trip, delete them on the trip's page.", trip["uid"])
+        else:
+            database.set_trip_status(trip["uid"], database.REMOVED, "Deleted in trainlog.")
+            log.info(f"{describe_stored_trip(trip)} was deleted in trainlog.", trip["uid"])
+
+
+def is_gone_with_points(trip):
+    """Gone from trainlog, with its points still in Dawarich."""
+    return trip is not None and trip["status"] == database.REMOVED and bool(trip["sent_fingerprint"])
+
+
+def delete_points_of_gone_trip(uid, dawarich, log):
+    """Asked for on the page of a trip that's gone from trainlog."""
+    trip = database.get_trip(uid)
+    if not is_gone_with_points(trip):
+        log.warning("No points were deleted: the trip isn't gone from trainlog, or has none in Dawarich.", uid)
+        return
+    remove_trip_points(trip, dawarich)
+    database.set_trip_status(uid, database.REMOVED, "Gone from trainlog. You deleted its points from Dawarich.")
+    log.trips_removed += 1
+    log.info(f"The points of {describe_stored_trip(trip)} were deleted from Dawarich.", uid)
 
 
 def remove_deleted_trip(trip, dawarich, log):
-    """Remove a trip that was deleted in trainlog (or on the Drawn trips page) from Dawarich."""
-    if trip["sent_fingerprint"]:
-        remove_trip_points(trip, dawarich)
+    """Remove a trip that was deleted on the Drawn trips page from Dawarich."""
+    if trip["sent_fingerprint"] and not remove_points_unless_refused(trip, dawarich, log):
+        return
     where = where_trip_is_kept(trip["uid"])
     database.set_trip_status(trip["uid"], database.REMOVED, f"Deleted {where}.")
     log.trips_removed += 1
@@ -262,11 +364,27 @@ def remove_deleted_trip(trip, dawarich, log):
 
 
 def remove_trip_points(trip, dawarich):
-    """Delete the points this app sent for a trip."""
+    """Delete the points this app sent for a trip, after noting the transport mode you chose for it."""
     tracker_id = tracker_id_for_trip(trip["uid"])
-    points = dawarich.get_points(trip["sent_start_timestamp"], trip["sent_end_timestamp"])
-    dawarich.delete_points([point["id"] for point in points if point.get("tracker_id") == tracker_id])
+    points = [point for point in dawarich.get_points(trip["sent_start_timestamp"], trip["sent_end_timestamp"])
+              if point.get("tracker_id") == tracker_id]
+    transport_modes.remember_mode(trip, points, dawarich)
+    dawarich.delete_points([point["id"] for point in points])
     database.record_trip_points_removed(trip["uid"])
+
+
+def remove_points_unless_refused(trip, dawarich, log):
+    """remove_trip_points, for a trip that isn't sent again. False if Dawarich failed on it: the trip
+    then stays as it is for the next run, and the others go on."""
+    try:
+        remove_trip_points(trip, dawarich)
+    except DawarichError as error:
+        if error.status_code is None:  # no answer at all: the run stops
+            raise
+        log.error(f"Couldn't remove the points of {describe_stored_trip(trip)}: {error}. It's tried again in "
+                  "the next run.", trip["uid"])
+        return False
+    return True
 
 
 def route_of_trip(row, exact_anchors=()):
@@ -278,12 +396,13 @@ def simplify_tolerance_for(trip_uid):
     return DRAWN_TRIP_SIMPLIFY_TOLERANCE_METERS if is_drawn_trip(trip_uid) else SIMPLIFY_TOLERANCE_METERS
 
 
-def trip_fingerprint(row):
-    """Changes when the trip's points would. Phone fixes only count for trips that have some, so
-    trips without them kept their fingerprint when phone fixes were introduced."""
+def trip_fingerprint(row, fixes=None):
+    """Changes when the trip's points would. Phone fixes (those stored, unless given) only count for trips
+    that have some, so trips without them kept their fingerprint when phone fixes were introduced."""
     relevant = {column: row.get(column, "") for column in FINGERPRINT_COLUMNS}
     relevant["converter_version"] = CONVERTER_VERSION
-    fixes = database.phone_fixes(row["uid"])
+    if fixes is None:
+        fixes = database.phone_fixes(row["uid"])
     if fixes:
         relevant["phone_fixes"] = [[fix["timestamp"], fix["latitude"], fix["longitude"], fix["accuracy"]]
                                    for fix in fixes]
@@ -292,7 +411,7 @@ def trip_fingerprint(row):
         relevant["ignored_phone_fixes"] = row["ignored_phone_fixes"]
     if is_drawn_trip(row["uid"]):
         # Only for drawn trips, so changing these sends them again without touching trainlog trips
-        # (that would rebuild their tracks and lose their manual mode corrections).
+        # (that would delete and rebuild all their tracks).
         relevant["simplify_tolerance_meters"] = DRAWN_TRIP_SIMPLIFY_TOLERANCE_METERS
         relevant["checkpoint_interval_seconds"] = CHECKPOINT_INTERVAL_SECONDS
         if fixes:

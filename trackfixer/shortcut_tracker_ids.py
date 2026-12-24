@@ -16,6 +16,7 @@ Running it again is harmless: copies that already exist are skipped by Dawarich.
 import json
 from datetime import datetime
 
+from .dawarich import copy_of_point
 from .health_checks import looks_like_shortcut_point
 
 
@@ -39,7 +40,7 @@ def fix_shortcut_tracker_ids(dawarich, settings, app_tracker_id, since, apply):
     elif total:
         print(f"Done: {total} points now have the tracker id {app_tracker_id}. In Dawarich, press "
               "'Recalculate tracks & stats' so the tracks of those days are rebuilt with them. That deletes "
-              "the manual transport mode corrections of the years it rebuilds.")
+              "the manual transport mode corrections of the years it rebuilds (trips get theirs back with the next run).")
     else:
         print("Nothing to fix.")
 
@@ -49,20 +50,7 @@ def move_to_tracker(dawarich, points, tracker_id, settings, month_start):
     backup_file = settings.deleted_points_directory / f"shortcut-points-without-tracker-id_{month_start:%Y-%m}.json"
     backup_file.write_text(json.dumps(points, indent=2))
 
-    copies = [
-        {
-            "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [float(point["longitude"]), float(point["latitude"])]},
-            "properties": {
-                "timestamp": point["timestamp"] + 1,
-                "device_id": tracker_id,
-                # Dawarich stores battery_level × 100 as a whole number; + 0.5 avoids 0.29 → 28.99 → 28.
-                "battery_level": (point["battery"] + 0.5) / 100 if point.get("battery") else None,
-                "wifi": point.get("ssid"),
-            },
-        }
-        for point in points
-    ]
+    copies = [copy_of_point(point, point["timestamp"] + 1, tracker_id) for point in points]
     dawarich.create_raw_points(copies)
     dawarich.delete_points([point["id"] for point in points])
 

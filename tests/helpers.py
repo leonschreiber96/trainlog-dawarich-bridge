@@ -5,6 +5,10 @@ from pathlib import Path
 
 from trackfixer import database
 from trackfixer.config import Settings
+from trackfixer.dawarich import DawarichError
+from trackfixer.drawn_trips import plan_drawn_trips
+from trackfixer.phone_point_cleanup import update_dawarich
+from trackfixer.trip_sync import plan_stored_trip, plan_trips
 from trackfixer.converter import encode_path  # noqa: F401 (tests import it from here)
 
 # --- A made-up example day ----------------------------------------------------------
@@ -118,9 +122,54 @@ def example_bus_trip_row(uid="1234", **changes):
 class FakeDawarich:
     """Keeps points in memory and answers like DawarichClient."""
 
+    version = None
+    enabled_modes = ("walking", "running", "cycling", "driving", "bus", "train", "flying", "boat", "motorcycle",
+                     "stationary", "unknown")
+
     def __init__(self, points=()):
         self.points = [dict(point) for point in points]
         self.next_id = max((point["id"] for point in self.points), default=0) + 1
+        self.tracks = {}  # track id -> segments
+        self.next_track_id = 1
+        self.next_segment_id = 1
+
+    def build_tracks(self, parts=1, detected="driving"):
+        """As Dawarich does some minutes after points arrive: a track for each tracker's points that have
+        none, with the mode it detected."""
+        for tracker_id in sorted({p.get("tracker_id") for p in self.points if not p.get("track_id")}, key=str):
+            track_id, self.next_track_id = self.next_track_id, self.next_track_id + 1
+            for point in self.points:
+                if point.get("tracker_id") == tracker_id and not point.get("track_id"):
+                    point["track_id"] = track_id
+            self.tracks[track_id] = []
+            for _ in range(parts):
+                self.tracks[track_id].append({"id": self.next_segment_id, "transportation_mode": detected,
+                                              "manually_corrected": False, "duration": 60})
+                self.next_segment_id += 1
+
+    def rebuild_tracks(self, **kwargs):
+        """Like "Recalculate tracks & stats": every track is new, without corrections."""
+        self.tracks = {}
+        for point in self.points:
+            point["track_id"] = None
+        self.build_tracks(**kwargs)
+
+    def segments_of_tracker(self, tracker_id):
+        track_ids = sorted({p["track_id"] for p in self.points if p.get("tracker_id") == tracker_id and p.get("track_id")})
+        return [segment for track_id in track_ids for segment in self.tracks[track_id]]
+
+    def modes_of_tracker(self, tracker_id):
+        return [segment["transportation_mode"] for segment in self.segments_of_tracker(tracker_id)]
+
+    def track_segments(self, track_id):
+        if track_id not in self.tracks:
+            raise DawarichError("no such track", status_code=404)
+        return {"segments": [dict(segment) for segment in self.tracks[track_id]],
+                "enabled_modes": list(self.enabled_modes)}
+
+    def set_segment_mode(self, track_id, segment_id, mode):
+        segment = next(segment for segment in self.tracks[track_id] if segment["id"] == segment_id)
+        segment.update(transportation_mode=mode, manually_corrected=True)
 
     def get_points(self, start_timestamp, end_timestamp):
         return [point for point in self.points if start_timestamp <= point["timestamp"] <= end_timestamp]
@@ -167,6 +216,23 @@ class FakeDawarich:
         return {point.get("tracker_id") for point in self.points}
 
 
+latest_settings = None  # the last made by temporary_settings, whose database is in use
+
+
+def sync_trips(rows, is_complete_export, dawarich, log, settings=None):
+    """The trips of a trainlog export, as a run does it: plan, delete phone points, send."""
+    planned = plan_trips(rows, is_complete_export, dawarich, log)
+    update_dawarich(dawarich, settings or latest_settings, log, planned)
+
+
+def sync_stored_trip(uid, dawarich, log):
+    update_dawarich(dawarich, latest_settings, log, plan_stored_trip(uid, dawarich, log))
+
+
+def sync_drawn_trips(dawarich, log):
+    update_dawarich(dawarich, latest_settings, log, plan_drawn_trips(dawarich, log))
+
+
 def temporary_settings(**changes):
     """Settings with a fresh, empty data directory and database."""
     data_directory = Path(tempfile.mkdtemp())
@@ -179,6 +245,7 @@ def temporary_settings(**changes):
         email_from="", email_to="", app_url="",
     )
     values.update(changes)
-    settings = Settings(**values)
-    database.init_database(settings.database_file)
-    return settings
+    global latest_settings
+    latest_settings = Settings(**values)
+    database.init_database(latest_settings.database_file)
+    return latest_settings

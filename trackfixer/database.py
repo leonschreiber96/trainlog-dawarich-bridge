@@ -12,7 +12,7 @@ IN_DAWARICH = "in_dawarich"  # its points are in Dawarich
 PLANNED = "planned"  # still in the future, will be sent once it's over
 SKIPPED = "skipped"  # not a journey (e.g. a restaurant) or no exact time; see status_detail
 FAILED = "failed"  # couldn't be converted; see status_detail. Retried when the trip changes.
-REMOVED = "removed"  # deleted in trainlog, so its points were removed from Dawarich
+REMOVED = "removed"  # gone from trainlog (its points may still be in Dawarich) or deleted on the Drawn trips page
 
 # How a run ended:
 RUNNING = "running"
@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS trips (
     sent_at TEXT,
     resent_for_track_at TEXT,         -- when its points were sent again because Dawarich made no proper track
     phone_points_deleted INTEGER NOT NULL DEFAULT 0,
+    mode_chosen TEXT,                 -- the transport mode you chose in Dawarich, see transport_modes.py
+    mode_set TEXT,                    -- the one its track had when this app last set it
     first_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -63,6 +65,25 @@ CREATE TABLE IF NOT EXISTS phone_fixes (
     ignored INTEGER NOT NULL DEFAULT 0,  -- not to be used, chosen on a trainlog trip's page
                                          -- (drawn trips keep theirs in their row, see drawn_trips.py)
     PRIMARY KEY (trip_uid, timestamp)
+);
+
+-- Phone points deleted for a trip, so you can check them on its page. The backups in deleted-points/ have
+-- everything Dawarich had on them.
+CREATE TABLE IF NOT EXISTS deleted_points (
+    trip_uid TEXT NOT NULL,
+    timestamp INTEGER NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    accuracy REAL,
+    tracker_id TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (trip_uid, timestamp, latitude, longitude)
+);
+
+-- Single values the app remembers about itself.
+CREATE TABLE IF NOT EXISTS app_state (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -106,6 +127,9 @@ def add_columns_added_later(connection):
         connection.execute("ALTER TABLE trips ADD COLUMN resent_for_track_at TEXT")
     if "sent_anchors" not in trip_columns:
         connection.execute("ALTER TABLE trips ADD COLUMN sent_anchors TEXT")
+    if "mode_chosen" not in trip_columns:
+        connection.execute("ALTER TABLE trips ADD COLUMN mode_chosen TEXT")
+        connection.execute("ALTER TABLE trips ADD COLUMN mode_set TEXT")
     phone_fix_columns = {column["name"] for column in connection.execute("PRAGMA table_info(phone_fixes)")}
     if "ignored" not in phone_fix_columns:
         connection.execute("ALTER TABLE phone_fixes ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
@@ -137,7 +161,7 @@ def get_trip(uid):
 
 def save_trip(row, fingerprint, status, status_detail=""):
     """Insert or update a trip's CSV data and status. What's recorded about its points
-    in Dawarich (the sent_* columns) is left as it is."""
+    in Dawarich (the sent_* columns) is left as it is. A new type drops the mode you chose: trainlog is newer."""
     now = now_iso()
     with connect() as connection:
         connection.execute(
@@ -147,6 +171,7 @@ def save_trip(row, fingerprint, status, status_detail=""):
             VALUES (:uid, :trip_type, :origin, :destination, :start_datetime, :csv_row, :fingerprint,
                     :status, :status_detail, :now, :now)
             ON CONFLICT (uid) DO UPDATE SET
+                mode_chosen = CASE WHEN trip_type IS :trip_type THEN mode_chosen END,
                 trip_type = :trip_type, origin = :origin, destination = :destination,
                 start_datetime = :start_datetime, csv_row = :csv_row, fingerprint = :fingerprint,
                 status = :status, status_detail = :status_detail, updated_at = :now
@@ -199,6 +224,24 @@ def sent_exact_anchors(trip):
     return json.loads(trip["sent_anchors"]) if trip["sent_anchors"] else []
 
 
+def record_trip_mode_chosen(uid, mode):
+    with connect() as connection:
+        connection.execute("UPDATE trips SET mode_chosen = ? WHERE uid = ?", (mode, uid))
+
+
+def record_trip_mode_set(uid, mode):
+    with connect() as connection:
+        connection.execute("UPDATE trips SET mode_set = ? WHERE uid = ?", (mode, uid))
+
+
+def trips_with_points():
+    """Trips whose points are in Dawarich, also those gone from trainlog. The newest first."""
+    with connect() as connection:
+        return connection.execute(
+            "SELECT * FROM trips WHERE sent_fingerprint IS NOT NULL ORDER BY sent_start_timestamp DESC"
+        ).fetchall()
+
+
 def record_trip_resent_for_track(uid):
     with connect() as connection:
         connection.execute("UPDATE trips SET resent_for_track_at = ? WHERE uid = ?", (now_iso(), uid))
@@ -209,7 +252,8 @@ def record_trip_points_removed(uid):
         connection.execute(
             """
             UPDATE trips SET sent_fingerprint = NULL, sent_start_timestamp = NULL, sent_end_timestamp = NULL,
-                             sent_point_count = NULL, sent_anchors = NULL, sent_at = NULL
+                             sent_point_count = NULL, sent_anchors = NULL, sent_at = NULL,
+                             mode_set = NULL
             WHERE uid = ?
             """,
             (uid,),
@@ -217,10 +261,11 @@ def record_trip_points_removed(uid):
 
 
 def add_phone_points_deleted(uid, count):
+    """False if the trip isn't stored (yet), so nothing was counted."""
     with connect() as connection:
-        connection.execute(
+        return connection.execute(
             "UPDATE trips SET phone_points_deleted = phone_points_deleted + ? WHERE uid = ?", (count, uid)
-        )
+        ).rowcount > 0
 
 
 def trainlog_trips_not_removed():
@@ -333,6 +378,22 @@ def get_drawn_trip(drawn_trip_id):
         return connection.execute("SELECT * FROM drawn_trips WHERE id = ?", (drawn_trip_id,)).fetchone()
 
 
+def set_drawn_fix_ignored(drawn_trip_id, timestamp, ignored):
+    """Leave a phone point out of a drawn trip's timing, or use it again (as the editor does).
+    False if there's no such drawn trip, or it has no phone fix at that time."""
+    drawn_trip = get_drawn_trip(drawn_trip_id)
+    if drawn_trip is None or timestamp not in {fix["timestamp"] for fix in phone_fixes(drawn_trip_uid(drawn_trip_id))}:
+        return False
+    row = json.loads(drawn_trip["csv_row"])
+    timestamps = set(row.pop("ignored_phone_fixes", [])) - {timestamp}
+    if ignored:
+        timestamps.add(timestamp)
+    if timestamps:
+        row["ignored_phone_fixes"] = sorted(timestamps)
+    save_drawn_trip(drawn_trip_id, row, json.loads(drawn_trip["drawing"]))
+    return True
+
+
 def delete_drawn_trip(drawn_trip_id):
     """Its points are removed from Dawarich by the next run."""
     with connect() as connection:
@@ -426,3 +487,56 @@ def recent_runs(limit=30):
 def run_events(run_id):
     with connect() as connection:
         return connection.execute("SELECT * FROM run_events WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
+
+
+# --- Deleted phone points -----------------------------------------------------------
+
+
+def record_deleted_points(deleted):
+    """deleted: (trip uid, point as Dawarich returns it, when it was deleted). A point already recorded (same
+    trip, time and place) stays as it is."""
+    with connect() as connection:
+        connection.executemany(
+            """
+            INSERT OR IGNORE INTO deleted_points
+                (trip_uid, timestamp, latitude, longitude, accuracy, tracker_id, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [(uid, int(point["timestamp"]), float(point["latitude"]), float(point["longitude"]),
+              point.get("accuracy"), point.get("tracker_id") or "", deleted_at)
+             for uid, point, deleted_at in deleted],
+        )
+
+
+def deleted_points(trip_uid):
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT timestamp, latitude, longitude, accuracy, tracker_id, deleted_at FROM deleted_points "
+            "WHERE trip_uid = ? ORDER BY timestamp",
+            (trip_uid,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def deleted_point_counts():
+    """{trip uid: how many deleted phone points are recorded for it}."""
+    with connect() as connection:
+        rows = connection.execute("SELECT trip_uid, COUNT(*) AS count FROM deleted_points GROUP BY trip_uid").fetchall()
+    return {row["trip_uid"]: row["count"] for row in rows}
+
+
+# --- What the app remembers about itself --------------------------------------------
+
+
+DAWARICH_VERSION = "dawarich version"  # as the latest run found it
+
+
+def get_state(name):
+    with connect() as connection:
+        row = connection.execute("SELECT value FROM app_state WHERE name = ?", (name,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_state(name, value):
+    with connect() as connection:
+        connection.execute("INSERT OR REPLACE INTO app_state (name, value) VALUES (?, ?)", (name, value))

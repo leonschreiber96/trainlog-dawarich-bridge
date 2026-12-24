@@ -1,22 +1,24 @@
 {% extends "base.html" %}
+{% from "_macros.html" import tip, swatch %}
 {% block title %}{% if drawn_trip_id %}Edit drawn trip{% else %}Draw a trip{% endif %} · Track fixer{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="{{ url_for('static', filename='map-points.js') }}"></script>
 <style>
   .trip-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
   .trip-fields label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
   .trip-fields input, .trip-fields select { font-size: 15px; }
-  #map { height: 62vh; min-height: 340px; margin-top: 16px; border-radius: 10px; border: 1px solid var(--border); }
+  #map { height: 62vh; min-height: 340px; margin-top: 16px; }
   #map.busy, #map.busy .leaflet-interactive { cursor: progress; }
-  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; margin-top: 8px; }
-  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%;
-                         margin-right: 6px; background: var(--dot); vertical-align: -1px; }
   .map-status { min-height: 1.5em; margin: 6px 0 0; }
   .point-popup button { margin: 6px 6px 0 0; padding: 3px 10px; }
   .point-popup .fix-status { color: var(--muted); }
+  .route-end { border-radius: 50%; border: 2px solid #fff; background: #a3195b; color: #fff; font: 700 11px/16px sans-serif;
+               text-align: center; }
+  .legend .route-end { display: inline-block; width: 16px; height: 16px; margin-right: 6px; border: 0; }
 </style>
 {% endblock %}
 {% block content %}
@@ -40,12 +42,8 @@
       <label><span>End <span id="next-day"></span></span><input type="time" id="end-time" step="1" required></label>
     </div>
     <p class="muted" style="margin: 14px 0 0">
-      Click on the map where the trip started, then along the way to where it ended. With "Follow roads and
-      paths", each click is joined to the previous one along roads and paths, found by routing.openstreetmap.de
-      (the routing service of openstreetmap.org, which gets the two places); otherwise by a straight line.
-      The dots are Dawarich's points of the day: click one to use its time as start or end.
-      Accurate phone points along the way time the route: where the trip was faster or slower than on average
-      (a traffic jam, a stop), its points follow them. Those in green do that; click one to leave it out.
+      Click the map where the trip started, then along the way to where it ended.
+      {{ tip("tip-draw", "With \"Follow roads and paths\", each click is joined to the previous one along roads and paths, found by routing.openstreetmap.de (openstreetmap.org's routing service, which gets the two places); otherwise by a straight line.\nThe dots are Dawarich's points of the day: click one to use its time as start or end.\nAccurate phone points along the way time the route: where the trip was faster or slower than on average (a traffic jam, a stop), its points follow them. Click one to leave it out.") }}
     </p>
     <div class="form-row">
       <label><input type="checkbox" id="follow-roads" checked> Follow roads and paths</label>
@@ -56,15 +54,25 @@
     </div>
   </div>
 
-  <div id="map"></div>
-  <div class="legend muted">
-    <span style="--dot: #7048e8">your route</span>
-    <span style="--dot: #2f6fdb">phone points</span>
-    <span style="--dot: #e8590c" id="deleted-legend">phone points during the trip: deleted after saving (with a backup)</span>
-    <span style="--dot: #2b8a3e">phone points that time the route</span>
-    <span style="--dot: #9a9a94">other trips</span>
+  <div id="map" class="map"></div>
+  <div class="legend">
+    <span>{{ swatch("route") }}your route</span>
+    <span><span class="route-end">S</span>start and end (E)</span>
+    <span>{{ swatch("stays") }}<b data-count="stays">0</b>&nbsp;in Dawarich, staying
+      {{ tip("tip-stays", "Phone points that saving the trip leaves alone: those from before and after it.") }}</span>
+    <span>{{ swatch("doomed") }}<b data-count="doomed">0</b>&nbsp;deleted when you save
+      {{ tip("tip-doomed", "Phone points recorded while on this trip: they would draw a second, worse line for it. They're removed when you save, with a backup.") }}</span>
+    <span>{{ swatch("deleted") }}<b data-count="deleted">0</b>&nbsp;already deleted
+      {{ tip("tip-deleted", "Removed from Dawarich for this trip before, with a backup. The trip's page lists their times and accuracies.") }}</span>
+    <span>{{ swatch("times") }}ring: <b data-count="times">0</b>&nbsp;time the route
+      {{ tip("tip-times", "The trip passes these places at the times your phone was there. Click one to leave it out.") }}</span>
+    <span>{{ swatch("left-out") }}dashed ring: <b data-count="leftOut">0</b>&nbsp;left out by you
+      {{ tip("tip-left-out", "Phone points you chose not to time the route with, e.g. guessed underground. Click one to use it again.") }}</span>
+    <span>{{ swatch("other") }}<b data-count="other">0</b>&nbsp;other trips
+      {{ tip("tip-other", "Lines of the day's other trips, from trainlog or drawn here. Saving doesn't change them.") }}</span>
   </div>
   <p id="map-status" class="map-status muted"></p>
+  <p id="preview-note" class="muted" style="margin: 0" role="status"></p>
 
   <input type="hidden" name="start_timestamp">
   <input type="hidden" name="end_timestamp">
@@ -78,6 +86,7 @@
 </form>
 
 {% if drawn_trip_id %}
+{% if deleted_points %}<p><a href="{{ url_for('trip_details', uid='drawn-' ~ drawn_trip_id) }}">The {{ deleted_points | length }} phone points deleted for this trip</a></p>{% endif %}
 <form method="post" action="{{ url_for('delete_drawn_trip', drawn_trip_id=drawn_trip_id) }}" class="form-row"
       onsubmit="return confirm('Delete this trip? Its points are removed from Dawarich. Phone points deleted because of it stay deleted (they are in the backups).')">
   <button>Delete trip</button>
@@ -93,7 +102,7 @@
   const phoneAnchorsUrl = {{ url_for('phone_anchors_for_map') | tojson }};
   const drawnTripId = {{ drawn_trip_id | tojson }};
   const ROUTING_URL = 'https://routing.openstreetmap.de';
-  const COLORS = {route: '#7048e8', phone: '#2f6fdb', duringTrip: '#e8590c', otherTrips: '#9a9a94', anchor: '#2b8a3e'};
+  const deletedPoints = {{ deleted_points | tojson }};  // deleted from Dawarich for this trip before
 
   const form = document.getElementById('trip-form');
   const typeInput = document.getElementById('type');
@@ -103,6 +112,7 @@
   const followRoads = document.getElementById('follow-roads');
   const mapElement = document.getElementById('map');
   const setStatus = (text) => { document.getElementById('map-status').textContent = text; };
+  const setPreviewNote = (text) => { document.getElementById('preview-note').textContent = text; };
 
   // --- Times, in the browser's time zone ---------------------------------------------
 
@@ -158,14 +168,14 @@
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
 
-  // Dawarich's points below the route; the route doesn't catch clicks, so they reach the points and the map.
+  // Dawarich's points above the route, which would hide those on it. The route doesn't catch clicks.
+  map.createPane('route').style.zIndex = 405;
   map.createPane('dawarich').style.zIndex = 410;
-  map.createPane('route').style.zIndex = 420;
   map.getPane('route').style.pointerEvents = 'none';
   const dawarichRenderer = L.canvas({pane: 'dawarich'});
   const routeRenderer = L.canvas({pane: 'route'});
   const dawarichLayer = L.layerGroup().addTo(map);
-  const routeLine = L.polyline([], {color: COLORS.route, weight: 5, opacity: 0.85, renderer: routeRenderer,
+  const routeLine = L.polyline([], {color: MAP_COLORS.route, weight: 5, opacity: 0.8, renderer: routeRenderer,
                                     interactive: false}).addTo(map);
   const waypointLayer = L.layerGroup().addTo(map);
 
@@ -173,6 +183,8 @@
 
   let dawarichPoints = [];
   let loadedRange = '';
+  let pointsFailed = false;  // Dawarich's points couldn't be loaded
+  let previewFailed = false;  // nor what saving would do with them
 
   async function loadDawarichPoints() {
     if (!dayInput.value) return;
@@ -191,6 +203,7 @@
       if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
       if (range !== loadedRange) return;  // the day changed meanwhile
       dawarichPoints = body.filter((point) => point.tracker_id !== ownTrackerId);
+      pointsFailed = false;
       setStatus(dawarichPoints.length ? '' : 'Dawarich has no points on this day.');
       showDawarichPoints();
       const phonePoints = dawarichPoints.filter((point) => !point.is_trip_point);
@@ -201,6 +214,9 @@
     } catch (error) {
       if (range !== loadedRange) return;
       loadedRange = '';
+      pointsFailed = true;
+      dawarichPoints = [];  // not another day's
+      showDawarichPoints();
       setStatus(`Couldn't load Dawarich's points: ${error.message}`);
     }
   }
@@ -213,72 +229,81 @@
     return text;
   }
 
-  function showDawarichPoints() {
-    dawarichLayer.clearLayers();
-    const {start, end} = tripTimes();
-    const duringTrip = (point) => start && end && start / 1000 <= point.timestamp && point.timestamp <= end / 1000;
-
-    const otherTrips = new Map();
-    const phonePoints = [];
-    for (const point of dawarichPoints) {
-      if (!point.is_trip_point) {
-        phonePoints.push(point);
-        continue;
-      }
-      if (!otherTrips.has(point.tracker_id)) otherTrips.set(point.tracker_id, []);
-      otherTrips.get(point.tracker_id).push([point.latitude, point.longitude]);
-    }
-    for (const latLngs of otherTrips.values()) {
-      L.polyline(latLngs, {color: COLORS.otherTrips, weight: 3, opacity: 0.8, renderer: dawarichRenderer,
-                           interactive: false}).addTo(dawarichLayer);
-    }
-    L.polyline(phonePoints.filter((point) => !point.anomaly).map((point) => [point.latitude, point.longitude]),
-               {color: COLORS.phone, weight: 1.5, opacity: 0.5, dashArray: '4 4', renderer: dawarichRenderer,
-                interactive: false}).addTo(dawarichLayer);
-
-    let countDuringTrip = 0;
-    for (const point of phonePoints) {
-      const color = duringTrip(point) ? COLORS.duringTrip : COLORS.phone;
-      if (duringTrip(point)) countDuringTrip += 1;
-      L.circleMarker([point.latitude, point.longitude], {
-        radius: 5, color, weight: 1.5, fillColor: color, fillOpacity: point.anomaly ? 0.1 : 0.6,
-        renderer: dawarichRenderer, bubblingMouseEvents: false,
-      }).bindTooltip(describePoint(point)).on('click', () => openPointPopup(point)).addTo(dawarichLayer);
-    }
-    document.getElementById('deleted-legend').textContent =
-      `${countDuringTrip} phone points during the trip: deleted after saving (with a backup)`;
-    showPhoneFixes(new Set(phonePoints.map((point) => point.timestamp)));
-  }
-
-  // --- Phone points that time the route -------------------------------------------------
-
   const ignoredPhoneFixes = new Set(values.ignored_phone_fixes || []);
-  let phoneFixes = new Map();  // timestamp -> fix, with what became of it ("used", "not needed", ...)
+  // Points are told apart by time and place: two devices can record in the same second.
+  const keyOf = (point) => `${point.timestamp} ${point.latitude.toFixed(6)} ${point.longitude.toFixed(6)}`;
+  let phoneFixes = new Map();  // key -> fix, with what became of it ("used", "not needed", ...)
+  let doomed = new Set();  // keys of the phone points that saving would delete
   const FIX_STATUS_TEXT = {
     'used': 'times the route',
+    'at the departure stop': 'times the route: the trip starts right after',
     'not needed': "fits the route's times without it",
     'ignored': 'left out of the timing',
     'unusable': 'not used for timing: too far from the route, inaccurate and far off the route\'s times, or not plausible',
     'contradicts a realtime stop time': 'not used for timing: contradicts a stop time',
     'at a stop': 'not needed: waiting at a stop',
   };
+  const KIND_TEXT = {stays: 'In Dawarich', doomed: 'Deleted when you save', deleted: 'Already deleted from Dawarich'};
+  const isTiming = (fix) => Boolean(fix) && (fix.status === 'used' || fix.status === 'at the departure stop');
 
-  function showPhoneFixes(timestampsInDawarich) {
-    // Drawn above Dawarich's points, in the same layer, so clicks reach both.
-    for (const fix of phoneFixes.values()) {
-      const used = fix.status === 'used';
-      const ignored = fix.status === 'ignored';
-      if (!used && !ignored && timestampsInDawarich.has(fix.timestamp)) continue;  // shown as a phone point
-      L.circleMarker([fix.latitude, fix.longitude], {
-        radius: used || ignored ? 7 : 4, color: used || ignored ? COLORS.anchor : COLORS.phone, weight: 2,
-        fillColor: COLORS.anchor, fillOpacity: used ? 0.9 : 0, dashArray: ignored ? '3 3' : null,
-        renderer: dawarichRenderer, bubblingMouseEvents: false,
-      }).bindTooltip(`${describePoint(fix)} · ${FIX_STATUS_TEXT[fix.status] || fix.status}`)
-        .on('click', () => openPointPopup(fix)).addTo(dawarichLayer);
+  // Every phone point once: those in Dawarich, those deleted before, and kept ones without a record.
+  function phonePointsToShow() {
+    const points = new Map();
+    for (const point of dawarichPoints) {
+      if (!point.is_trip_point) points.set(keyOf(point), {...point, kind: doomed.has(keyOf(point)) ? 'doomed' : 'stays'});
     }
-    const used = [...phoneFixes.values()].filter((fix) => fix.status === 'used').length;
+    const day = dayInput.value;
+    const gone = [...deletedPoints, ...[...phoneFixes.values()].filter((fix) => fix.status !== 'at the departure stop')];
+    for (const point of gone) {
+      // Without Dawarich's points (not loaded, or another day) there's no telling whether a kept one is gone.
+      if (!points.has(keyOf(point)) && (deletedPoints.includes(point) || loadedRange) && day) {
+        points.set(keyOf(point), {...point, kind: 'deleted'});
+      }
+    }
+    return [...points.values()].sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  function showDawarichPoints() {
+    dawarichLayer.clearLayers();
+
+    const otherTrips = new Map();
+    for (const point of dawarichPoints.filter((point) => point.is_trip_point)) {
+      if (!otherTrips.has(point.tracker_id)) otherTrips.set(point.tracker_id, []);
+      otherTrips.get(point.tracker_id).push([point.latitude, point.longitude]);
+    }
+    for (const latLngs of otherTrips.values()) {
+      L.polyline(latLngs, {color: MAP_COLORS.other, weight: 3, opacity: 0.8, renderer: dawarichRenderer,
+                           interactive: false}).addTo(dawarichLayer);
+    }
+    const phonePoints = dawarichPoints.filter((point) => !point.is_trip_point && !point.anomaly);
+    L.polyline(phonePoints.map((point) => [point.latitude, point.longitude]),
+               {color: MAP_COLORS.stays, weight: 1.5, opacity: 0.5, dashArray: '4 4', renderer: dawarichRenderer,
+                interactive: false}).addTo(dawarichLayer);
+
+    const counts = {stays: 0, doomed: 0, deleted: 0, times: 0, leftOut: 0, other: otherTrips.size};
+    for (const point of phonePointsToShow()) {
+      const fix = phoneFixes.get(keyOf(point));
+      const times = isTiming(fix);
+      const leftOut = Boolean(fix) && fix.status === 'ignored';
+      counts[point.kind] += 1;
+      if (times) counts.times += 1;
+      if (leftOut) counts.leftOut += 1;
+      const mark = phonePointMark(point.latitude, point.longitude,
+                                  {kind: point.kind, times, leftOut, renderer: dawarichRenderer});
+      mark.main.bindTooltip([describePoint(point), KIND_TEXT[point.kind], fix && (FIX_STATUS_TEXT[fix.status] || fix.status)]
+                              .filter(Boolean).join(' · ')).on('click', () => openPointPopup(point));
+      mark.layer.addTo(dawarichLayer);
+    }
+    const unknown = new Set([...(pointsFailed ? ['stays', 'doomed', 'other'] : []),
+                             ...(previewFailed ? ['stays', 'doomed', 'times', 'leftOut'] : [])]);
+    for (const element of document.querySelectorAll('[data-count]')) {
+      element.textContent = unknown.has(element.dataset.count) ? '?' : counts[element.dataset.count];
+    }
+    const used = [...phoneFixes.values()].filter(isTiming).length;
     document.getElementById('route-timing').textContent = used ? `timed by ${used} phone point${used > 1 ? 's' : ''}` : '';
   }
+
+  // --- What saving would do with the phone points -----------------------------------------
 
   let phoneFixRequest = 0;
   let phoneFixTimer = null;
@@ -290,8 +315,9 @@
   async function loadPhoneFixes() {
     const request = ++phoneFixRequest;
     const {start, end} = tripTimes();
+    const forget = () => { phoneFixes = new Map(); doomed = new Set(); previewFailed = false; setPreviewNote(''); };
     if (!start || !end || end <= start || legs.flat().length < 2) {
-      phoneFixes = new Map();
+      forget();
       showDawarichPoints();
       return;
     }
@@ -303,11 +329,19 @@
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
       if (request !== phoneFixRequest) return;  // the route or times changed meanwhile
-      phoneFixes = new Map(result.fixes.map((fix) => [fix.timestamp, fix]));
+      phoneFixes = new Map(result.fixes.map((fix) => [keyOf(fix), fix]));
+      doomed = new Set(result.doomed.map(keyOf));
+      previewFailed = false;
+      setPreviewNote(result.not_sent ? `${result.not_sent} No phone points are deleted before that.`
+        : result.time_looks_wrong
+          ? 'Most phone points during the trip are far from the route, so none would be deleted. Are the day and times right?'
+          : '');
     } catch (error) {
       if (request !== phoneFixRequest) return;
-      phoneFixes = new Map();
-      setStatus(`Couldn't find the phone points that time the route: ${error.message}`);
+      forget();
+      previewFailed = true;
+      // Said once is enough if Dawarich's points couldn't be loaded either.
+      setPreviewNote(pointsFailed ? '' : `Couldn't find the phone points that time the route: ${error.message}`);
     }
     showDawarichPoints();
   }
@@ -316,7 +350,7 @@
     const time = new Date(point.timestamp * 1000);
     const content = document.createElement('div');
     content.className = 'point-popup';
-    content.append(describePoint(point), document.createElement('br'));
+    content.append(describePoint(point), document.createElement('br'), KIND_TEXT[point.kind], document.createElement('br'));
     const addButton = (label, action) => {
       const button = document.createElement('button');
       button.type = 'button';
@@ -335,7 +369,7 @@
       timesChanged();
     });
     addButton('Add to route', () => addRoutePoint(point.longitude, point.latitude));
-    const fix = phoneFixes.get(point.timestamp);
+    const fix = phoneFixes.get(keyOf(point));
     if (fix) {
       const status = document.createElement('div');
       status.className = 'fix-status';
@@ -343,7 +377,7 @@
       content.append(status);
       if (fix.status === 'ignored') {
         addButton('Use for timing', () => { ignoredPhoneFixes.delete(fix.timestamp); loadPhoneFixes(); });
-      } else if (fix.status === 'used' || fix.status === 'not needed') {
+      } else if (isTiming(fix) || fix.status === 'not needed') {
         addButton("Don't use for timing", () => { ignoredPhoneFixes.add(fix.timestamp); loadPhoneFixes(); });
       }
     }
@@ -370,11 +404,17 @@
     waypointLayer.clearLayers();
     legs.forEach((leg, index) => {
       const [longitude, latitude] = leg[leg.length - 1];
-      const isStartOrEnd = index === 0 || index === legs.length - 1;
-      L.circleMarker([latitude, longitude], {
-        radius: isStartOrEnd ? 7 : 5, color: COLORS.route, weight: 2, fillColor: '#fff', fillOpacity: 1,
-        renderer: routeRenderer, interactive: false,
-      }).addTo(waypointLayer);
+      const letter = index === 0 ? 'S' : index === legs.length - 1 ? 'E' : '';
+      if (letter) {
+        L.marker([latitude, longitude], {
+          icon: L.divIcon({className: 'route-end', html: letter, iconSize: [20, 20]}), interactive: false, keyboard: false,
+        }).addTo(waypointLayer);
+      } else {
+        L.circleMarker([latitude, longitude], {
+          radius: 4, color: MAP_COLORS.route, weight: 2, fillColor: '#fff', fillOpacity: 1,
+          renderer: routeRenderer, interactive: false,
+        }).addTo(waypointLayer);
+      }
     });
     updateSummary();
     loadPhoneFixesSoon();
